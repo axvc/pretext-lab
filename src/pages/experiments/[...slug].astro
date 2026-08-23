@@ -4,7 +4,12 @@ import ExperimentLayout from "@/layouts/ExperimentLayout.astro";
 
 export async function getStaticPaths() {
   const entries = await getCollection("experiments");
-  return entries.map((entry) => ({
+  // Drafts are dev-only: a draft page carries unmeasured placeholder figures, and this site's
+  // whole claim is that published numbers are real. Production builds omit them entirely.
+  const visible = import.meta.env.PROD
+    ? entries.filter((entry) => entry.data.status !== "draft")
+    : entries;
+  return visible.map((entry) => ({
     params: { slug: entry.id },
     props: { entry },
   }));

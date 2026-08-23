@@ -2,7 +2,8 @@
 import LineChart from "@/components/charts/LineChart.astro";
 import type { Annotation, Series } from "@/components/charts/types";
 
-// MOCK — replace with AXV-528 output
+// SYNTHETIC — every number below is an invented cost model, not a measurement.
+// Replaced by the measured JSON from AXV-528; the banner below is what that replacement removes.
 const N_VALUES = [10, 30, 100, 300, 1000, 3000, 10_000] as const;
 const X_DOMAIN: [number, number] = [10, 10_000];
 const Y_DOMAIN: [number, number] = [1, 1000];
@@ -83,6 +84,11 @@ const legendItems = STRATEGIES.map((strategy) => ({
 ---
 
 <figure class="amortization-curve">
+  <p class="amortization-curve__synthetic" role="note">
+    Synthetic placeholder data — this curve is an invented cost model, not a measurement. Real
+    numbers land with the bulk measurement matrix.
+  </p>
+
   <div class="amortization-curve__legend" aria-label="Strategy legend">
     {
       legendItems.map((item) => (
@@ -126,6 +132,18 @@ const legendItems = STRATEGIES.map((strategy) => ({
   .amortization-curve {
     margin: 1.5rem 0 2.5rem;
     width: 100%;
+  }
+
+  .amortization-curve__synthetic {
+    margin: 0 0 18px;
+    padding: 10px 12px;
+    border: 1px dashed var(--color-error, #c4633b);
+    color: var(--color-error, #c4633b);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.5;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
   }
 
   .amortization-curve__legend {

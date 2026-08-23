@@ -3,9 +3,11 @@ import { getCollection } from "astro:content";
 import BaseLayout from "@/layouts/BaseLayout.astro";
 import ExperimentCard from "@/components/ExperimentCard.astro";
 
-const experiments = (await getCollection("experiments")).sort(
-  (a, b) => a.data.order - b.data.order,
-);
+// Drafts are dev-only, matching experiments/[...slug].astro: in production they are neither
+// built nor linked, so a card can never point at a page that isn't there.
+const experiments = (await getCollection("experiments"))
+  .filter((entry) => !import.meta.env.PROD || entry.data.status !== "draft")
+  .sort((a, b) => a.data.order - b.data.order);
 
 const publishedCount = experiments.filter((e) => e.data.status === "published").length;
 const countLabel = `${publishedCount} published · more in progress`;

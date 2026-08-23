@@ -53,6 +53,13 @@ const isProd = import.meta.env.PROD;
             not the library.
           </p>
 
+          <p
+            id="probe-fixture"
+            class="font-mono text-[12px] leading-[1.6] text-[var(--color-muted)] max-w-[720px] mb-4"
+          >
+            Corpus not yet generated
+          </p>
+
           <table class="font-mono text-[13px] border-collapse w-full max-w-[720px]">
             <thead>
               <tr class="text-[var(--color-muted)] text-[11px] uppercase tracking-[1.2px]">
@@ -82,7 +89,7 @@ const isProd = import.meta.env.PROD;
   if (!import.meta.env.PROD) {
     void (async () => {
       const { prepare, layout } = await import("@chenglou/pretext");
-      const { bulkFixture, heapsVocabularySize } = await import(
+      const { bulkFixture, fixtureStats, heapsVocabularySize } = await import(
         "@/lib/bench/text-fixtures"
       );
 
@@ -104,9 +111,30 @@ const isProd = import.meta.env.PROD;
       const runBtn = document.getElementById("probe-run") as HTMLButtonElement | null;
       const stopBtn = document.getElementById("probe-stop") as HTMLButtonElement | null;
       const identicalBox = document.getElementById("probe-identical") as HTMLInputElement | null;
+      const fixtureLine = document.getElementById("probe-fixture");
       const tbody = document.getElementById("probe-rows");
       const summary = document.getElementById("probe-summary");
-      if (!runBtn || !stopBtn || !identicalBox || !tbody || !summary) return;
+      if (!runBtn || !stopBtn || !identicalBox || !fixtureLine || !tbody || !summary) return;
+
+      // Dev-only handle for manual QA: cross-browser determinism checks and
+      // ad-hoc corpus inspection from the console. See notes/qa-axv-627.md.
+      (window as unknown as Record<string, unknown>).__fixture = {
+        bulkFixture,
+        fixtureStats,
+        heapsVocabularySize,
+        VOCABULARY_SIZE,
+        describe(n: number, identical = false) {
+          const t0 = performance.now();
+          const paragraphs = bulkFixture(n, {
+            meanChars: PARA_LEN,
+            spreadChars: PARA_SPREAD,
+            vocabularySize: VOCABULARY_SIZE,
+            identical,
+          });
+          const generateMs = performance.now() - t0;
+          return { ...fixtureStats(paragraphs), generateMs };
+        },
+      };
 
       function generateCorpus(identical: boolean): string[] {
         return bulkFixture(PARA_COUNT, {
@@ -231,8 +259,30 @@ const isProd = import.meta.env.PROD;
 
       // Only the current mode's corpus is kept: holding both would add ~5 MB to
       // the heap and distort the peak-heap column this probe exists to read.
-      let corpus: { identical: boolean; paragraphs: string[] } | null = null;
+      type Corpus = { identical: boolean; paragraphs: string[]; summary: string };
+      let corpus: Corpus | null = null;
       let controller: AbortController | null = null;
+
+      // Printed before every run: these are the numbers that say whether the
+      // fixture is measuring layout or measuring a cache, and they must match
+      // across browsers for any cross-engine comparison to mean anything.
+      // Computed once per corpus — fixtureStats walks every token.
+      function summarizeCorpus(
+        paragraphs: string[],
+        identical: boolean,
+        generateMs: number,
+      ): string {
+        const s = fixtureStats(paragraphs);
+        return [
+          `${identical ? "identical" : "distinct"} · V=${VOCABULARY_SIZE}`,
+          `${s.paragraphs} paragraphs`,
+          `mean ${s.meanChars.toFixed(1)} ± ${s.sdChars.toFixed(1)} chars`,
+          `${s.tokens} tokens`,
+          `${s.types} types`,
+          `${(s.repeatRate * 100).toFixed(2)}% repeat`,
+          `generated in ${generateMs.toFixed(0)} ms`,
+        ].join(" · ");
+      }
 
       async function run(): Promise<void> {
         tbody!.innerHTML = "";
@@ -247,10 +297,22 @@ const isProd = import.meta.env.PROD;
 
         const identical = identicalBox!.checked;
         if (!corpus || corpus.identical !== identical) {
+          fixtureLine!.textContent = "Generating corpus…";
+          // Yield a frame so the message paints before the main thread blocks.
+          await new Promise((r) => requestAnimationFrame(() => r(null)));
+
           corpus = null;
           tryGc();
-          corpus = { identical, paragraphs: generateCorpus(identical) };
+          const t0 = performance.now();
+          const paragraphs = generateCorpus(identical);
+          const generateMs = performance.now() - t0;
+          corpus = {
+            identical,
+            paragraphs,
+            summary: summarizeCorpus(paragraphs, identical, generateMs),
+          };
         }
+        fixtureLine!.textContent = corpus.summary;
         const paragraphs = corpus.paragraphs;
 
         let maxN = 0;

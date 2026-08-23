@@ -95,61 +95,18 @@ was the actual fix; the wider vocabulary was the visible part.
 
 ---
 
-## Manual testing required after this change
+## Manual testing
 
-Nothing below can be covered by `pnpm test` — it needs a browser, real fonts,
-and a human reading the numbers.
+Step-by-step runbook with commands, reference values and pass criteria:
+**`notes/qa-axv-627.md`**. In short — nothing below is covered by `pnpm test`:
 
-### Blocking — must pass before the bulk runs start
-
-1. **Probe still runs.** `pnpm dev`, open `/probes/pretext-feasibility`, press
-   Run. All seven levels (100 → 10 000) complete with status OK. Compare
-   `prepare ms` / `layout ms` against a pre-refactor run: the corpus changed, so
-   the numbers will move — confirm the *shape* (monotonic in N, no timeouts) is
-   unchanged and note the new max N. If max N dropped, the richer corpus is
-   costing memory and AXV-521's ceiling needs revisiting.
-
-2. **Both modes reachable from the harness.** Tick *identical paragraphs
-   (control)*, press Run again. Expect visibly lower `layout ms` than distinct
-   mode at the same N. **Record both columns — this is the article's inset
-   measurement**, not just a smoke test. If the two modes come out equal,
-   either the caches are not doing what the ticket assumed or the corpus is not
-   reaching them; stop and investigate before running the bulk matrix.
-
-3. **New character classes render.** The corpus now contains capitals, full
-   stops and commas, which it never did before. Confirm in Chrome that Inter
-   has no fallback glyphs for them and that `prepare()` accepts the strings
-   without warnings. A silent font fallback would shift every width.
-
-4. **Generation cost in-browser.** Node does 10 000 paragraphs in ~180 ms.
-   Time it in Chrome, Firefox and Safari (`console.time` around
-   `generateCorpus`). If any engine is above ~1 s, the probe needs a progress
-   state, and the bulk runner must generate before the timed section starts.
-
-### Required before publishing numbers
-
-5. **Determinism across engines.** Log a checksum of the corpus (e.g. total
-   chars + type count via `fixtureStats`) in Chrome, Firefox and Safari. All
-   three must be identical. mulberry32 is integer-only so this should hold —
-   verify it rather than assume it, because a mismatch invalidates every
-   cross-browser comparison in the experiment.
-
-6. **Experiment 01 untouched.** `loremOfLength` is unchanged, but run the
-   Experiment 01 bench once in Chrome prod and confirm 5000ch p50 still lands
-   near the Stage 1 values (DOM ≈ 233 µs, Canvas ≈ 36 µs, Pretext ≈ 7.3 µs).
-
-7. **Production build excludes the probe.** `pnpm build && pnpm preview`,
-   open `/probes/pretext-feasibility`, expect "Probe unavailable in production
-   builds" and no fixture code in the shipped bundle.
-
-8. **Memory at N = 10 000.** Watch the `peak heap MB` column with both modes.
-   Distinct mode holds 5.1 MB of strings that identical mode does not; confirm
-   that does not move the OOM ceiling found in AXV-521.
-
-### Not testable yet
-
-The DoD line "both modes available from the bulk runner" is satisfied at the
-API level and demonstrated in the feasibility probe, which is the only
-bulk-shaped harness that exists today. Wiring into the real bulk runner lands
-with AXV-522 and the three bulk strategy tickets (AXV-523/524/525) — those must
-pass `identical` through to their fixture call, not hardcode it.
+1. The probe still completes all seven N levels, and the new max N is recorded
+   (a drop means the richer corpus costs memory and AXV-521's ceiling moves).
+2. **Both modes run and both columns are recorded** — the distinct-vs-identical
+   ratio at each N *is* the article's inset measurement.
+3. Capitals, full stops and commas are new to the corpus: confirm Inter has no
+   fallback glyphs for them and `prepare()` accepts the strings.
+4. Corpus generation is deterministic across Chrome, Firefox and Safari — a
+   mismatch invalidates every cross-engine comparison in the experiment.
+5. Generation cost in-browser (~200 ms in Node) stays outside the timed region.
+6. Experiment 01 has not moved, and the probe is still absent from prod builds.

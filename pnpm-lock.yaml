@@ -40,7 +40,7 @@ importers:
         specifier: ^7.4.13
         version: 7.4.13(@types/node@25.9.12)(esbuild@0.28.2)(jiti@2.7.0)(yaml@2.9.1)
       esbuild:
-        specifier: ^0.28.2
+        specifier: '>=0.28.1'
         version: 0.28.2
       react:
         specifier: ^19.3.1

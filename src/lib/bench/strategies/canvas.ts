@@ -1,3 +1,4 @@
+import { BENCH_FONT, BENCH_LINE_HEIGHT_PX } from "../font";
 import type { Strategy } from "./types";
 
 export function wrapWords(
@@ -44,7 +45,7 @@ export const canvasStrategy: Strategy = {
       throw new Error("Canvas 2D context is unavailable");
     }
 
-    ctx.font = '16px "Inter"';
+    ctx.font = BENCH_FONT;
 
     const spaceWidth = ctx.measureText(" ").width;
     const words = text.split(/\s+/).filter((w) => w.length > 0);
@@ -56,7 +57,7 @@ export const canvasStrategy: Strategy = {
     }
 
     const measureWord = (s: string) => wordWidths.get(s) ?? ctx.measureText(s).width;
-    const lineHeightPx = 16 * 1.5;
+    const lineHeightPx = BENCH_LINE_HEIGHT_PX;
 
     return {
       setupMs: 0,

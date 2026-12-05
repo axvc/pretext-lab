@@ -69,10 +69,12 @@ const isProd = import.meta.env.PROD;
   if (!import.meta.env.PROD) {
     void (async () => {
       const { prepare, layout } = await import("@chenglou/pretext");
+      // Keep font/line-height in sync with src/lib/bench/font.ts (single source for strategies).
+      const { BENCH_FONT, BENCH_LINE_HEIGHT_PX } = await import("@/lib/bench/font");
 
-      const FONT_SPEC = '16px "Inter"';
+      const FONT_SPEC = BENCH_FONT;
       const WIDTH_PX = 600;
-      const LINE_HEIGHT_PX = 24;
+      const LINE_HEIGHT_PX = BENCH_LINE_HEIGHT_PX;
       const PARA_COUNT = 10_000;
       const PARA_LEN = 500;
       const LEVELS = [100, 500, 1000, 2500, 5000, 7500, 10_000] as const;
@@ -264,7 +266,16 @@ const isProd = import.meta.env.PROD;
 
           const prepResult = await runPhaseLimited(
             N,
-            (i) => { handles[i] = prepare(paragraphs[i]!, FONT_SPEC); },
+            (i) => {
+              try {
+                handles[i] = prepare(paragraphs[i]!, FONT_SPEC);
+              } catch (err) {
+                if (err instanceof RangeError) {
+                  throw new RangeError(`Pretext rejected font "${FONT_SPEC}": ${err.message}`);
+                }
+                throw err;
+              }
+            },
             signal,
           );
 

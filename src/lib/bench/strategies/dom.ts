@@ -1,3 +1,4 @@
+import { BENCH_FONT } from "../font";
 import type { Strategy } from "./types";
 
 export const domStrategy: Strategy = {
@@ -6,7 +7,7 @@ export const domStrategy: Strategy = {
     const el = document.createElement("div");
     el.textContent = text;
     Object.assign(el.style, {
-      font: '16px "Inter"',
+      font: BENCH_FONT,
       lineHeight: "1.5",
       width: "600px",
       whiteSpace: "normal",

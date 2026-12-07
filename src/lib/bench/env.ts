@@ -1,9 +1,16 @@
 export function detectBrowserName(userAgent: string = navigator.userAgent): string {
-  if (/Firefox/.test(userAgent)) return "Firefox";
-  if (/Edg\//.test(userAgent)) return "Edge";
-  if (/Chrome\//.test(userAgent)) return "Chrome";
-  if (/Safari\//.test(userAgent)) return "Safari";
-  return "Unknown";
+  switch (true) {
+    case /Firefox/.test(userAgent):
+      return "Firefox";
+    case /Edg\//.test(userAgent):
+      return "Edge";
+    case /Chrome\//.test(userAgent):
+      return "Chrome";
+    case /Safari\//.test(userAgent):
+      return "Safari";
+    default:
+      return "Unknown";
+  }
 }
 
 /** Smallest observable step of performance.now(), in ms. Busy-waits until the clock ticks. */

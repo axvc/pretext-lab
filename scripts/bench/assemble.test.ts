@@ -1,0 +1,101 @@
+import { describe, expect, it } from "vitest";
+import { parseRunRecord } from "../../src/lib/results/schema";
+import { pageRecord } from "../../src/lib/results/testing";
+import { buildRunRecord } from "./assemble";
+import type { HostSnapshot } from "./host-env";
+
+const snapshot: HostSnapshot = {
+  os: { name: "macOS", version: "27.0.1", build: "25A362" },
+  cpu: "Apple M4",
+  model: "Mac16,10",
+  cores: 10,
+  memGB: 16,
+  arch: "arm64",
+  loadavg1: 0.2,
+  power: "AC",
+  thermal: { throttled: false, raw: "ok" },
+  top: [],
+  hidIdleSec: 400,
+};
+
+describe("buildRunRecord", () => {
+  it("produces a record that parseRunRecord accepts", () => {
+    const page = pageRecord();
+    const record = buildRunRecord({
+      page,
+      canary: { cell: "canvas-5000", startP50: 1.2, endP50: 1.21 },
+      host: {
+        snapshot,
+        machineLabel: "Mac mini M4",
+        browser: {
+          name: "Safari",
+          version: "27.0.1",
+          channel: "stock",
+          headless: false,
+          driver: "safaridriver",
+          driverVersion: "27.0.1",
+        },
+        devtools: "closed",
+        idleGate: { status: "passed", rules: ["loadavg1<1.0"], failures: [] },
+        font: { requested: "Inter", resolved: true },
+        load: {
+          before: { loadavg1: 0.2, power: "AC", thermal: { throttled: false } },
+          after: { loadavg1: 0.3, power: "AC", thermal: { throttled: false } },
+        },
+      },
+      build: {
+        gitSha: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        gitDirty: false,
+        branch: "main",
+        flags: ["BENCH_INCLUDE_DRAFTS"],
+        builtAt: new Date().toISOString(),
+        outDir: "dist-bench",
+        pretextVersion: "1.0.0",
+        url: "http://127.0.0.1:4321/",
+        prod: true,
+      },
+      kind: "benchmark",
+      campaignId: "axv-753-test",
+      notes: "windowSize=1280x900",
+    });
+    const parsed = parseRunRecord(record);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.host.load).toBeDefined();
+      expect(parsed.value.canary?.cell).toBe("canvas-5000");
+    }
+  });
+
+  it("rejects kind=benchmark when the idle gate failed", () => {
+    expect(() =>
+      buildRunRecord({
+        page: pageRecord(),
+        host: {
+          snapshot,
+          machineLabel: "Mac mini M4",
+          browser: { name: "Chrome", version: "158.0.0", channel: "stock", headless: false },
+          devtools: "closed",
+          idleGate: { status: "failed", rules: ["loadavg1<1.0"], failures: ["loadavg1 2 >= 1"] },
+          font: { requested: "Inter", resolved: true },
+          load: {
+            before: { loadavg1: 2, power: "AC", thermal: { throttled: false } },
+            after: { loadavg1: 2, power: "AC", thermal: { throttled: false } },
+          },
+        },
+        build: {
+          gitSha: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          gitDirty: false,
+          branch: "main",
+          flags: ["BENCH_INCLUDE_DRAFTS"],
+          builtAt: new Date().toISOString(),
+          outDir: "dist-bench",
+          pretextVersion: "1.0.0",
+          url: "http://127.0.0.1:4321/",
+          prod: true,
+        },
+        kind: "benchmark",
+        notes: "gate failed",
+      }),
+    ).toThrow(/idle gate/i);
+  });
+});

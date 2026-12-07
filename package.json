@@ -23,7 +23,11 @@
     "results:wrap": "tsx scripts/results/wrap.ts",
     "results:add": "tsx scripts/results/add.ts",
     "results:log": "tsx scripts/results/log.ts",
-    "results:compare": "tsx scripts/results/compare.ts"
+    "results:compare": "tsx scripts/results/compare.ts",
+    "bench:build": "tsx scripts/bench/build.ts",
+    "bench:preview": "BENCH_BUILD=1 astro preview --host 127.0.0.1 --port 4321",
+    "bench:preflight": "tsx scripts/bench/preflight.ts",
+    "bench:run": "tsx scripts/bench/run.ts"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
@@ -41,7 +45,8 @@
     "tailwindcss": "^4.3.5",
     "tsx": "^4.23.15",
     "typescript": "^6.0.3",
-    "vitest": "^4.1.12"
+    "vitest": "^4.1.12",
+    "webdriverio": "10.2.0"
   },
   "pnpm": {
     "onlyBuiltDependencies": [

@@ -1,0 +1,610 @@
+#!/usr/bin/env node
+/**
+ * CLI: `pnpm bench:run`
+ * Drives headed stock browsers via WebdriverIO, writes RunRecords to results/local/.
+ */
+import { spawn, type ChildProcess } from "node:child_process";
+import { readFileSync } from "node:fs";
+import path from "node:path";
+import { parseArgs } from "node:util";
+import { createRequire } from "node:module";
+import { CAMPAIGN_ID_RE, RUN_KINDS, type RunKind } from "../../src/lib/results/schema";
+import { evaluateAcceptance } from "../../src/lib/results/accept";
+import { canaryDriftPct } from "../../src/lib/results/policy";
+import { paths, writeJson } from "../results/io";
+import { buildRunRecord, cellP50, type BuildMarker } from "./assemble";
+import { BROWSER_PGREP_NAMES } from "./browser-paths";
+import {
+  DEVTOOLS_PROBE_FN,
+  evaluateDevtools,
+  killTrackedProcesses,
+  launchBrowser,
+  trackPid,
+  type BrowserHandle,
+  type DevtoolsProbe,
+} from "./browsers";
+import { createManifest, planCampaign, type Manifest } from "./campaign";
+import { sleep, withDeadline } from "./deadline";
+import { realExec } from "./exec";
+import { collectHostEnv, type HostSnapshot } from "./host-env";
+import { evaluateIdleGate } from "./idle-gate";
+import { runPreflight } from "./preflight";
+import type { BrowserName } from "./types";
+
+const require = createRequire(import.meta.url);
+const SITE_URL = "http://127.0.0.1:4321/";
+
+type RunOptsPage = {
+  lengths: number[];
+  strategies?: string[];
+  warmup: number;
+  iterations: number;
+  batchSize?: number;
+  maxDurationMs: number;
+  cooldownMs: number;
+  label?: string;
+};
+
+const ALL_BROWSERS: BrowserName[] = ["chrome", "firefox", "safari"];
+
+function parseBrowsers(raw: string | undefined): BrowserName[] {
+  if (!raw) return [...ALL_BROWSERS];
+  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  for (const p of parts) {
+    if (!ALL_BROWSERS.includes(p as BrowserName)) {
+      throw new Error(`unknown browser ${p}`);
+    }
+  }
+  return parts as BrowserName[];
+}
+
+function parseNumberList(raw: string | undefined, fallback: number[]): number[] {
+  if (!raw) return fallback;
+  return raw.split(",").map((s) => {
+    const n = Number(s.trim());
+    if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid number list entry: ${s}`);
+    return n;
+  });
+}
+
+async function waitHttpOk(url: string, deadlineMs: number): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < deadlineMs) {
+    try {
+      const res = await fetch(url);
+      if (res.ok) return;
+    } catch {
+      /* retry */
+    }
+    await sleep(250);
+  }
+  throw new Error(`HTTP ${url} not ready within ${deadlineMs}ms`);
+}
+
+async function startPreview(root: string): Promise<ChildProcess> {
+  const child = spawn(
+    "pnpm",
+    ["exec", "astro", "preview", "--host", "127.0.0.1", "--port", "4321"],
+    {
+      cwd: root,
+      env: { ...process.env, BENCH_BUILD: "1" },
+      stdio: "ignore",
+      shell: false,
+    },
+  );
+  trackPid(child.pid);
+  return child;
+}
+
+function stopChild(child: ChildProcess | undefined): void {
+  if (!child?.pid) return;
+  try {
+    child.kill("SIGTERM");
+  } catch {
+    /* gone */
+  }
+}
+
+async function waitForBenchApi(browser: WebdriverIO.Browser, deadlineMs: number): Promise<void> {
+  const start = Date.now();
+  while (Date.now() - start < deadlineMs) {
+    const ready = await browser.execute(() => Boolean(window.__bench));
+    if (ready) return;
+    await sleep(250);
+  }
+  throw new Error("window.__bench not ready within deadline");
+}
+
+async function probeFont(browser: WebdriverIO.Browser): Promise<{
+  resolved: boolean;
+  widths: { inter: number; serif: number; sans: number; mono: number };
+}> {
+  return browser.execute(() => {
+    const canvas = document.createElement("canvas");
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return { resolved: false, widths: { inter: 0, serif: 0, sans: 0, mono: 0 } };
+    const sample = "Hamburgelfonsix";
+    const measure = (font: string) => {
+      ctx.font = font;
+      return ctx.measureText(sample).width;
+    };
+    const inter = measure('16px "Inter"');
+    const serif = measure("16px serif");
+    const sans = measure("16px sans-serif");
+    const mono = measure("16px monospace");
+    const resolved = inter !== serif && inter !== sans && inter !== mono;
+    return { resolved, widths: { inter, serif, sans, mono } };
+  });
+}
+
+async function runPage(
+  browser: WebdriverIO.Browser,
+  opts: RunOptsPage,
+): Promise<Record<string, unknown>> {
+  // WebdriverIO v10 removed executeAsync; pass an async function to execute instead.
+  // Retries stay off (connectionRetryCount: 0) so a timed-out HTTP call cannot re-run the bench.
+  const result = await browser.execute(async (runOpts: RunOptsPage) => {
+    const api = window.__bench;
+    if (!api) return { __error: "window.__bench missing" };
+    try {
+      return await api.run(runOpts as never);
+    } catch (e: unknown) {
+      return { __error: String(e) };
+    }
+  }, opts);
+  if (result && typeof result === "object" && "__error" in (result as object)) {
+    throw new Error(String((result as { __error: string }).__error));
+  }
+  return result as Record<string, unknown>;
+}
+
+function packageVersion(name: string, root: string): string {
+  try {
+    const pkg = require(path.join(root, "node_modules", name, "package.json")) as { version?: string };
+    return pkg.version ?? "unknown";
+  } catch {
+    try {
+      const pkg = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8")) as {
+        dependencies?: Record<string, string>;
+        devDependencies?: Record<string, string>;
+      };
+      return pkg.dependencies?.[name] ?? pkg.devDependencies?.[name] ?? "unknown";
+    } catch {
+      return "unknown";
+    }
+  }
+}
+
+function loadSnapshot(s: HostSnapshot) {
+  return {
+    loadavg1: s.loadavg1,
+    power: s.power,
+    thermal: { throttled: s.thermal.throttled },
+  };
+}
+
+/** pnpm passes a literal `--` before script flags; strip it so parseArgs sees options. */
+function argvFlags(): string[] {
+  const args = process.argv.slice(2);
+  return args[0] === "--" ? args.slice(1) : args;
+}
+
+async function main(): Promise<void> {
+  const { values } = parseArgs({
+    args: argvFlags(),
+    options: {
+      experiment: { type: "string", default: "01-single-measurement" },
+      browsers: { type: "string" },
+      repeats: { type: "string", default: "5" },
+      lengths: { type: "string", default: "10,100,1000,5000" },
+      warmup: { type: "string", default: "500" },
+      iterations: { type: "string", default: "1000" },
+      "max-duration-ms": { type: "string", default: "60000" },
+      "cooldown-ms": { type: "string", default: "500" },
+      "between-runs-ms": { type: "string", default: "30000" },
+      "batch-size": { type: "string" },
+      seed: { type: "string" },
+      campaign: { type: "string" },
+      kind: { type: "string", default: "benchmark" },
+      headless: { type: "boolean", default: false },
+      machine: { type: "string" },
+      chromedriver: { type: "string" },
+      geckodriver: { type: "string" },
+      "allow-non-mac": { type: "boolean", default: false },
+      help: { type: "boolean", short: "h", default: false },
+    },
+    strict: true,
+  });
+
+  if (values.help) {
+    console.log("Usage: pnpm bench:run -- --experiment 01-single-measurement --browsers safari,chrome,firefox --campaign <id> ...");
+    process.exit(0);
+  }
+
+  const kind = values.kind as RunKind;
+  if (!RUN_KINDS.includes(kind)) {
+    console.error(`invalid --kind ${values.kind}`);
+    process.exit(2);
+  }
+
+  const campaignId = values.campaign ?? `bench-${Date.now()}`;
+  if (!CAMPAIGN_ID_RE.test(campaignId)) {
+    console.error(`invalid --campaign ${campaignId}; must match ${CAMPAIGN_ID_RE}`);
+    process.exit(2);
+  }
+
+  const browsers = parseBrowsers(values.browsers);
+  const repeats = Number(values.repeats);
+  const seed = values.seed !== undefined ? Number(values.seed) : Date.now();
+  const lengths = parseNumberList(values.lengths, [10, 100, 1000, 5000]);
+  const warmup = Number(values.warmup);
+  const iterations = Number(values.iterations);
+  const maxDurationMs = Number(values["max-duration-ms"]);
+  const cooldownMs = Number(values["cooldown-ms"]);
+  const betweenRunsMs = Number(values["between-runs-ms"]);
+  const batchSize = values["batch-size"] !== undefined ? Number(values["batch-size"]) : undefined;
+  const headless = Boolean(values.headless);
+  const experiment = values.experiment!;
+  const root = process.cwd();
+
+  console.log(`seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless}`);
+
+  const preflight = await runPreflight({
+    kind,
+    browsers,
+    exec: realExec,
+    root,
+    allowNonMac: values["allow-non-mac"],
+    machineLabel: values.machine,
+    chromedriver: values.chromedriver,
+    geckodriver: values.geckodriver,
+  });
+  for (const w of preflight.warnings) console.warn(`warn: ${w}`);
+  if (!preflight.ok) {
+    for (const f of preflight.failures) console.error(`fail: ${f}`);
+    console.error("preflight refused");
+    process.exit(2);
+  }
+
+  const buildMarker = preflight.build as BuildMarker;
+  const machineLabel = preflight.machineLabel;
+
+  // caffeinate tied to this process (macOS only)
+  let caffeinate: ChildProcess | undefined;
+  if (process.platform === "darwin") {
+    caffeinate = spawn("caffeinate", ["-dimsu", "-w", String(process.pid)], { stdio: "ignore" });
+    trackPid(caffeinate.pid);
+  }
+
+  let preview: ChildProcess | undefined;
+  let exitCode = 0;
+  const handles: BrowserHandle[] = [];
+
+  const shutdown = async () => {
+    for (const h of handles) {
+      try {
+        await h.close();
+      } catch {
+        /* ignore */
+      }
+    }
+    stopChild(preview);
+    stopChild(caffeinate);
+    await killTrackedProcesses();
+  };
+
+  const onSignal = () => {
+    void shutdown().finally(() => process.exit(130));
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
+  process.on("uncaughtException", (err) => {
+    console.error(err);
+    void shutdown().finally(() => process.exit(1));
+  });
+
+  try {
+    preview = await startPreview(root);
+    const experimentUrl = `http://127.0.0.1:4321/experiments/${experiment}`;
+    await waitHttpOk(experimentUrl, 30_000);
+
+    const slots = planCampaign(browsers, repeats, seed);
+    const manifest: Manifest = createManifest({
+      campaignId,
+      seed,
+      kind,
+      config: {
+        experiment,
+        browsers,
+        repeats,
+        lengths,
+        warmup,
+        iterations,
+        maxDurationMs,
+        cooldownMs,
+        betweenRunsMs,
+        batchSize: batchSize ?? null,
+        headless,
+      },
+      slots,
+    });
+    const campaignPath = path.join(paths(root).local, "campaigns", `${campaignId}.json`);
+    writeJson(campaignPath, manifest);
+
+    const cellsEstimate = lengths.length * 3; // dom, canvas, pretext
+    const deadlineMs = cellsEstimate * (maxDurationMs + 15_000) + 120_000;
+
+    const summaryRows: Array<{
+      browser: string;
+      runId: string;
+      dom5000?: number;
+      canvas5000?: number;
+      n: number;
+      truncated: boolean;
+      canaryDrift?: number;
+      status: string;
+    }> = [];
+
+    for (let i = 0; i < manifest.slots.length; i++) {
+      const slot = manifest.slots[i]!;
+      console.log(`\n--- slot ${i + 1}/${manifest.slots.length}: ${slot.browser} repeat ${slot.repeat} ---`);
+
+      // Re-check idle gate; wait up to 10 minutes polling every 15 s
+      const gateNames = [
+        "node",
+        "caffeinate",
+        "chromedriver",
+        "geckodriver",
+        "safaridriver",
+        BROWSER_PGREP_NAMES[slot.browser],
+      ];
+      let gateOk = false;
+      const gateDeadline = Date.now() + 10 * 60_000;
+      while (Date.now() < gateDeadline) {
+        const snap = process.platform === "darwin" ? await collectHostEnv(realExec) : preflight.host;
+        const gate = evaluateIdleGate(snap, gateNames);
+        if (gate.status === "passed" || kind === "smoke" || kind === "exploratory") {
+          gateOk = true;
+          break;
+        }
+        console.warn(`idle gate failed (${gate.failures.join("; ")}); waiting 15s...`);
+        await sleep(15_000);
+      }
+      if (!gateOk && (kind === "benchmark" || kind === "calibration")) {
+        console.error("idle gate still failing after 10 minutes; aborting campaign");
+        exitCode = 1;
+        break;
+      }
+
+      let handle: BrowserHandle | undefined;
+      try {
+        await withDeadline(
+          (async () => {
+            handle = await launchBrowser(slot.browser, {
+              headless,
+              chromedriver: values.chromedriver ?? preflight.drivers.chrome?.path,
+              geckodriver: values.geckodriver ?? preflight.drivers.firefox?.path,
+              windowSize: { width: 1280, height: 900 },
+              connectionRetryTimeout: deadlineMs,
+            });
+            handles.push(handle);
+
+            // Version check vs preflight
+            const expected = preflight.browserVersions[slot.browser];
+            if (expected) {
+              const expectedMajor = expected.split(".")[0];
+              const actualMajor = handle.version.split(".")[0];
+              if (expectedMajor && actualMajor && expectedMajor !== actualMajor) {
+                throw new Error(
+                  `browser version major mismatch: preflight ${expected} vs session ${handle.version}`,
+                );
+              }
+            }
+
+            await handle.browser.url(experimentUrl);
+            await waitForBenchApi(handle.browser, 30_000);
+            await handle.browser.setTimeout({ script: deadlineMs });
+
+            const beforeHost =
+              process.platform === "darwin" ? await collectHostEnv(realExec) : preflight.host;
+            const beforeGate = evaluateIdleGate(beforeHost, gateNames);
+            const font = await probeFont(handle.browser);
+            const beforeDev = (await handle.browser.execute(DEVTOOLS_PROBE_FN)) as DevtoolsProbe;
+
+            const canaryOpts: RunOptsPage = {
+              strategies: ["canvas"],
+              lengths: [5000],
+              warmup: 200,
+              iterations: 50,
+              ...(batchSize !== undefined ? { batchSize } : {}),
+              maxDurationMs,
+              cooldownMs,
+              label: `${campaignId}:canary-start`,
+            };
+            const canaryStartPage = await runPage(handle.browser, canaryOpts);
+            const startP50 = cellP50(canaryStartPage as never, "canvas-5000");
+            if (startP50 === null) throw new Error("canary start missing canvas-5000 p50");
+
+            const mainOpts: RunOptsPage = {
+              lengths,
+              warmup,
+              iterations,
+              ...(batchSize !== undefined ? { batchSize } : {}),
+              maxDurationMs,
+              cooldownMs,
+              label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
+            };
+            const page = await runPage(handle.browser, mainOpts);
+
+            const canaryEndPage = await runPage(handle.browser, {
+              ...canaryOpts,
+              label: `${campaignId}:canary-end`,
+            });
+            const endP50 = cellP50(canaryEndPage as never, "canvas-5000");
+            if (endP50 === null) throw new Error("canary end missing canvas-5000 p50");
+
+            const afterDev = (await handle.browser.execute(DEVTOOLS_PROBE_FN)) as DevtoolsProbe;
+            const afterHost =
+              process.platform === "darwin" ? await collectHostEnv(realExec) : beforeHost;
+
+            const timerPrecision =
+              typeof (page as { env?: { timerPrecisionMs?: number } }).env?.timerPrecisionMs ===
+              "number"
+                ? (page as { env: { timerPrecisionMs: number } }).env.timerPrecisionMs
+                : 1;
+            const batch =
+              typeof (page as { config?: { batchSize?: number } }).config?.batchSize === "number"
+                ? (page as { config: { batchSize: number } }).config.batchSize
+                : 1;
+            const canaryBatchMs = startP50 * batch;
+            if (canaryBatchMs < 20 * timerPrecision) {
+              console.warn(
+                `warn: canary batch duration ${canaryBatchMs.toFixed(2)}ms < 20 * timerPrecision (${timerPrecision}ms)`,
+              );
+            }
+
+            const browserPreexisted = false; // preflight refused if it did
+            const devtools = evaluateDevtools(beforeDev, afterDev, browserPreexisted);
+
+            const notesParts = [
+              `windowSize=1280x900`,
+              `fontWidths=${JSON.stringify(font.widths)}`,
+              `devtoolsHeuristic=outer-inner delta; closed only when stable and no pre-existing browser`,
+              `slot=${slot.browser}#${slot.repeat}`,
+              `seed=${seed}`,
+            ];
+
+            const record = buildRunRecord({
+              page: page as never,
+              canary: { cell: "canvas-5000", startP50, endP50 },
+              host: {
+                snapshot: beforeHost,
+                machineLabel,
+                browser: {
+                  name: slot.browser === "chrome" ? "Chrome" : slot.browser === "firefox" ? "Firefox" : "Safari",
+                  version: handle.version,
+                  channel: "stock",
+                  headless: handle.headless,
+                  driver: handle.driver.name,
+                  driverVersion: handle.driver.version,
+                },
+                devtools,
+                idleGate: beforeGate,
+                font: { requested: "Inter", resolved: font.resolved },
+                load: { before: loadSnapshot(beforeHost), after: loadSnapshot(afterHost) },
+              },
+              build: {
+                ...buildMarker,
+                pretextVersion: packageVersion("@chenglou/pretext", root),
+                astroVersion: packageVersion("astro", root),
+                nodeVersion: process.version,
+                url: SITE_URL,
+                prod: true,
+              },
+              kind,
+              campaignId,
+              notes: notesParts.join("; "),
+            });
+
+            const outFile = path.join(paths(root).local, `${record.runId}.json`);
+            writeJson(outFile, record);
+            const acceptance = evaluateAcceptance(record);
+            console.log(
+              acceptance.ok
+                ? `PASS ${record.runId}`
+                : `FAIL ${record.runId}: ${acceptance.reasons.join("; ")}`,
+            );
+            if (acceptance.warnings.length) {
+              console.warn(`warnings: ${acceptance.warnings.join("; ")}`);
+            }
+
+            slot.status = "done";
+            slot.runId = record.runId;
+            writeJson(campaignPath, manifest);
+
+            const pageCells = record.page.cells;
+            const n = pageCells.reduce((m, c) => Math.max(m, c.nSamples), 0);
+            const truncated = pageCells.some((c) => c.truncated);
+            summaryRows.push({
+              browser: slot.browser,
+              runId: record.runId,
+              dom5000: cellP50(record.page, "dom-5000") ?? undefined,
+              canvas5000: cellP50(record.page, "canvas-5000") ?? undefined,
+              n,
+              truncated,
+              canaryDrift: Number(canaryDriftPct(record.canary!).toFixed(2)),
+              status: acceptance.ok ? "PASS" : "FAIL",
+            });
+          })(),
+          deadlineMs + 180_000,
+          async () => {
+            if (handle) await handle.close();
+          },
+        );
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        console.error(`slot failed: ${message}`);
+        slot.status = "failed";
+        slot.error = message;
+        writeJson(campaignPath, manifest);
+        exitCode = 1;
+        if (handle) {
+          try {
+            await handle.close();
+          } catch {
+            /* ignore */
+          }
+        }
+        // Version mismatch or mixed env: abort campaign
+        if (/version major mismatch|mixed/i.test(message)) {
+          console.error("aborting campaign due to environment mismatch");
+          break;
+        }
+      } finally {
+        if (handle) {
+          try {
+            await handle.close();
+          } catch {
+            /* ignore */
+          }
+          const idx = handles.indexOf(handle);
+          if (idx >= 0) handles.splice(idx, 1);
+        }
+      }
+
+      if (i < manifest.slots.length - 1) {
+        console.log(`sleeping ${betweenRunsMs}ms between runs...`);
+        await sleep(betweenRunsMs);
+      }
+    }
+
+    console.log("\n=== campaign summary ===");
+    console.log(
+      "browser\trunId\tdom5000_p50\tcanvas5000_p50\tn\ttruncated\tcanaryDrift%\tstatus",
+    );
+    for (const row of summaryRows) {
+      console.log(
+        [
+          row.browser,
+          row.runId,
+          row.dom5000?.toFixed(3) ?? "-",
+          row.canvas5000?.toFixed(3) ?? "-",
+          row.n,
+          row.truncated,
+          row.canaryDrift ?? "-",
+          row.status,
+        ].join("\t"),
+      );
+    }
+    console.log("Next: pnpm results:check <file>, then results:add.");
+  } finally {
+    await shutdown();
+  }
+
+  process.exit(exitCode);
+}
+
+main().catch((error) => {
+  console.error(error instanceof Error ? error.message : String(error));
+  process.exit(1);
+});

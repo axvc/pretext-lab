@@ -1,0 +1,187 @@
+import { BENCH_DEFAULTS, runBench } from "./run-bench";
+import { summarize } from "./summarize";
+import { loremOfLength } from "./text-fixtures";
+import { canvasStrategy } from "./strategies/canvas";
+import { domStrategy } from "./strategies/dom";
+import { pretextStrategy } from "./strategies/pretext";
+import type { Strategy, StrategyName } from "./strategies/types";
+import type { BenchSummary } from "./types";
+
+export const strategyMap: Record<StrategyName, Strategy> = {
+  dom: domStrategy,
+  canvas: canvasStrategy,
+  pretext: pretextStrategy,
+};
+
+export type CellKey = `${StrategyName}-${number}`;
+
+export function cellKey(strategy: StrategyName, length: number): CellKey {
+  return `${strategy}-${length}`;
+}
+
+export type CellState =
+  | { kind: "pending" }
+  | { kind: "running"; phase: "warmup" | "iter"; progress?: { current: number; total: number } }
+  | { kind: "done"; summary: BenchSummary; setupMs: number; nSamples: number; truncated: boolean }
+  | { kind: "error"; message: string };
+
+/** One finished cell, with raw samples. Becomes `cells[]` in the page run record. */
+export type CellResult = {
+  key: CellKey;
+  strategy: StrategyName;
+  length: number;
+  setupMs: number | null;
+  batchSize: number;
+  /** ms per call, one value per batch (each is the mean of `batchSize` calls). */
+  samples: number[];
+  nSamples: number;
+  /** True when the timed loop stopped on maxDurationMs before reaching `iterations`. */
+  truncated: boolean;
+  summary: BenchSummary | null;
+  error: { name: string; message: string } | null;
+};
+
+export type SessionConfig = {
+  lengths: number[];
+  /** Executed in this order, one strategy at a time, all lengths per strategy. */
+  strategies: StrategyName[];
+  containerWidthPx: number;
+  warmup: number;
+  iterations: number;
+  /** Omit to use the runBench default (1000). */
+  batchSize?: number;
+  /** Omit to use the runBench default (5000). */
+  maxDurationMs?: number;
+  /** Extra pause after each cell, on top of the idle wait. Default 0. */
+  cooldownMs?: number;
+  /** CSS font shorthand. Default BENCH_FONT. */
+  font?: string;
+};
+
+export type SessionHooks = {
+  onCellState?: (key: CellKey, state: CellState) => void;
+  onCellStart?: (key: CellKey) => void;
+  onCellDone?: (result: CellResult) => void;
+};
+
+export type SessionDeps = {
+  strategies?: Record<StrategyName, Strategy>;
+  waitForFonts?: () => Promise<void>;
+  waitForIdle?: () => Promise<void>;
+};
+
+export function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
+
+export function waitForIdle(): Promise<void> {
+  return new Promise((resolve) => {
+    if (typeof window === "undefined") {
+      setTimeout(resolve, 0);
+      return;
+    }
+    const idleWindow = window as Window & {
+      requestIdleCallback?: (callback: () => void) => number;
+    };
+    if (idleWindow.requestIdleCallback) {
+      idleWindow.requestIdleCallback(() => resolve());
+      return;
+    }
+    window.setTimeout(resolve, 0);
+  });
+}
+
+export async function waitForFonts(): Promise<void> {
+  if (typeof document !== "undefined" && "fonts" in document) {
+    await document.fonts.ready;
+  }
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+/**
+ * Runs one strategy over `lengths`. This is the loop that used to live in BenchRunner
+ * (`runStrategyForLengths`), with the same per-cell try/catch, so one failing cell
+ * never stops the others.
+ */
+export async function runStrategyCells(
+  strategyName: StrategyName,
+  lengths: number[],
+  config: SessionConfig,
+  hooks: SessionHooks = {},
+  deps: SessionDeps = {},
+): Promise<CellResult[]> {
+  const strategies = deps.strategies ?? strategyMap;
+  const fonts = deps.waitForFonts ?? waitForFonts;
+  const idle = deps.waitForIdle ?? waitForIdle;
+  const results: CellResult[] = [];
+  const batchSize = config.batchSize ?? BENCH_DEFAULTS.batchSize;
+
+  await fonts();
+  for (const length of lengths) {
+    const key = cellKey(strategyName, length);
+    hooks.onCellStart?.(key);
+    let result: CellResult;
+    try {
+      const text = loremOfLength(length);
+      const strategy = strategies[strategyName];
+
+      hooks.onCellState?.(key, { kind: "running", phase: "warmup" });
+      const { setupMs, measurer } = await strategy.prepareForText(text, { font: config.font });
+      hooks.onCellState?.(key, { kind: "running", phase: "iter" });
+
+      const { timings, truncated } = await runBench(
+        {
+          measure: () => { measurer.measure(config.containerWidthPx); },
+          teardown: () => { measurer.teardown?.(); },
+        },
+        {
+          warmup: config.warmup,
+          iterations: config.iterations,
+          batchSize: config.batchSize,
+          maxDurationMs: config.maxDurationMs,
+          onProgress: (current, total, phase) => {
+            hooks.onCellState?.(key, { kind: "running", phase, progress: { current, total } });
+          },
+        },
+      );
+
+      const summary = summarize(timings);
+      result = {
+        key, strategy: strategyName, length, setupMs, batchSize,
+        samples: timings, nSamples: timings.length, truncated, summary, error: null,
+      };
+      hooks.onCellState?.(key, { kind: "done", summary, setupMs, nSamples: timings.length, truncated });
+    } catch (error) {
+      result = {
+        key, strategy: strategyName, length, setupMs: null, batchSize,
+        samples: [], nSamples: 0, truncated: false, summary: null,
+        error: {
+          name: error instanceof Error ? error.name : "Error",
+          message: errorMessage(error),
+        },
+      };
+      hooks.onCellState?.(key, { kind: "error", message: errorMessage(error) });
+    }
+    results.push(result);
+    hooks.onCellDone?.(result);
+    await idle();
+    if (config.cooldownMs) await sleep(config.cooldownMs);
+  }
+  return results;
+}
+
+/** Strategy-major: every length for the first strategy, then the next strategy. */
+export async function runSession(
+  config: SessionConfig,
+  hooks: SessionHooks = {},
+  deps: SessionDeps = {},
+): Promise<CellResult[]> {
+  const all: CellResult[] = [];
+  for (const strategyName of config.strategies) {
+    all.push(...(await runStrategyCells(strategyName, config.lengths, config, hooks, deps)));
+  }
+  return all;
+}

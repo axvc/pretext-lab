@@ -3,11 +3,12 @@ import type { Strategy } from "./types";
 
 export const domStrategy: Strategy = {
   name: "dom",
-  prepareForText: async (text: string) => {
+  prepareForText: async (text: string, opts) => {
+    const font = opts?.font ?? BENCH_FONT;
     const el = document.createElement("div");
     el.textContent = text;
     Object.assign(el.style, {
-      font: BENCH_FONT,
+      font,
       lineHeight: "1.5",
       width: "600px",
       whiteSpace: "normal",

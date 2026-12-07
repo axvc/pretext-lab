@@ -1,16 +1,26 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { runBench } from "@/lib/bench/run-bench";
-import { summarize } from "@/lib/bench/summarize";
 import { loremOfLength } from "@/lib/bench/text-fixtures";
-import { canvasStrategy } from "@/lib/bench/strategies/canvas";
-import { domStrategy } from "@/lib/bench/strategies/dom";
-import { pretextStrategy } from "@/lib/bench/strategies/pretext";
-import type { Strategy, StrategyName } from "@/lib/bench/strategies/types";
 import {
-  BenchResultsSingle,
-  type BenchCellKey,
+  installBenchApi,
+  parseAutoParams,
+  type BenchApi,
+  type RunOpts,
+} from "@/lib/bench/automation";
+import { collectPageEnv, detectBrowserName, measureTimerPrecisionMs } from "@/lib/bench/env";
+import { buildPageRunRecord } from "@/lib/bench/record";
+import {
+  cellKey,
+  runSession,
+  runStrategyCells,
+  strategyMap,
+  waitForFonts,
+  waitForIdle,
   type CellState,
-} from "@/components/BenchResultsTable";
+  type SessionConfig,
+} from "@/lib/bench/session";
+import type { StrategyName } from "@/lib/bench/strategies/types";
+import { BenchResultsSingle, type BenchCellKey } from "@/components/BenchResultsTable";
 
 type Props = {
   textLengths?: number[];
@@ -18,26 +28,18 @@ type Props = {
   containerWidthPx?: number;
   warmup?: number;
   iterations?: number;
+  /** Recorded in run records as `experiment`. */
+  experiment?: string;
 };
 
 const defaultTextLengths = [10, 100, 1000, 5000];
 const defaultStrategies: StrategyName[] = ["dom", "canvas", "pretext"];
-
-const strategyMap: Record<StrategyName, Strategy> = {
-  dom: domStrategy,
-  canvas: canvasStrategy,
-  pretext: pretextStrategy,
-};
 
 const strategyLabels: Record<StrategyName, string> = {
   dom: "DOM",
   canvas: "Canvas",
   pretext: "Pretext",
 };
-
-function keyFor(strategy: StrategyName, length: number): BenchCellKey {
-  return `${strategy}-${length}`;
-}
 
 function createInitialCells(
   strategies: StrategyName[],
@@ -46,49 +48,10 @@ function createInitialCells(
   const cells = {} as Record<BenchCellKey, CellState>;
   for (const strategy of strategies) {
     for (const length of textLengths) {
-      cells[keyFor(strategy, length)] = { kind: "pending" };
+      cells[cellKey(strategy, length)] = { kind: "pending" };
     }
   }
   return cells;
-}
-
-function errorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
-function waitForIdle(): Promise<void> {
-  return new Promise((resolve) => {
-    const idleWindow = window as Window & {
-      requestIdleCallback?: (callback: () => void) => number;
-    };
-    if (idleWindow.requestIdleCallback) {
-      idleWindow.requestIdleCallback(() => resolve());
-      return;
-    }
-    window.setTimeout(resolve, 0);
-  });
-}
-
-async function waitForFonts(): Promise<void> {
-  if ("fonts" in document) {
-    await document.fonts.ready;
-  }
-}
-
-function detectBrowserName(): string {
-  const ua = navigator.userAgent;
-  if (/Firefox/.test(ua)) return "Firefox";
-  if (/Edg\//.test(ua)) return "Edge";
-  if (/Chrome\//.test(ua)) return "Chrome";
-  if (/Safari\//.test(ua)) return "Safari";
-  return "Unknown";
-}
-
-function measureTimerPrecisionMs(): number {
-  const t0 = performance.now();
-  let t1 = t0;
-  while (t1 === t0) t1 = performance.now();
-  return t1 - t0;
 }
 
 export function BenchRunner({
@@ -97,6 +60,7 @@ export function BenchRunner({
   containerWidthPx = 600,
   warmup = 500,
   iterations = 1000,
+  experiment = "01-single-measurement",
 }: Props) {
   const [cells, setCells] = useState<Record<BenchCellKey, CellState>>(() =>
     createInitialCells(strategies, textLengths),
@@ -120,19 +84,19 @@ export function BenchRunner({
   }, []);
 
   function hasDataFor(length: number): boolean {
-    return [...activeStrategies].some((s) => cells[keyFor(s, length)]?.kind === "done");
+    return [...activeStrategies].some((s) => cells[cellKey(s, length)]?.kind === "done");
   }
 
   function hasResultsFor(length: number): boolean {
     return [...activeStrategies].some(
-      (s) => cells[keyFor(s, length)]?.kind === "done" || cells[keyFor(s, length)]?.kind === "running",
+      (s) => cells[cellKey(s, length)]?.kind === "done" || cells[cellKey(s, length)]?.kind === "running",
     );
   }
 
   const runningLength = useMemo(() => {
     for (const length of textLengths) {
       for (const s of activeStrategies) {
-        if (cells[keyFor(s, length)]?.kind === "running") return length;
+        if (cells[cellKey(s, length)]?.kind === "running") return length;
       }
     }
     return null;
@@ -165,75 +129,122 @@ export function BenchRunner({
     });
   }
 
-  async function runStrategyForLengths(strategyName: StrategyName, lengths: number[]) {
-    await waitForFonts();
-    for (const length of lengths) {
-      const key = keyFor(strategyName, length);
-      try {
-        const text = loremOfLength(length);
-        const strategy = strategyMap[strategyName];
+  const busyRef = useRef(false);
+  const apiRef = useRef<BenchApi | null>(null);
+  const autoStartedRef = useRef(false);
+  const [benchStatus, setBenchStatus] = useState<"idle" | "running" | "done" | "error">("idle");
 
-        setCells((current) => ({ ...current, [key]: { kind: "running", phase: "warmup" } }));
-        const { setupMs, measurer } = await strategy.prepareForText(text);
-        setCells((current) => ({ ...current, [key]: { kind: "running", phase: "iter" } }));
-
-        const { timings } = await runBench(
-          {
-            measure: () => { measurer.measure(containerWidthPx); },
-            teardown: () => { measurer.teardown?.(); },
-          },
-          {
-            warmup,
-            iterations,
-            onProgress: (current, total, phase) => {
-              setCells((c) => ({
-                ...c,
-                [key]: { kind: "running", phase, progress: { current, total } },
-              }));
-            },
-          },
-        );
-
-        setCells((current) => ({
-          ...current,
-          [key]: { kind: "done", summary: summarize(timings), setupMs },
-        }));
-      } catch (error) {
-        setCells((current) => ({
-          ...current,
-          [key]: { kind: "error", message: errorMessage(error) },
-        }));
-      }
-      await waitForIdle();
-    }
+  function baseConfig(): SessionConfig {
+    return { lengths: textLengths, strategies, containerWidthPx, warmup, iterations };
   }
 
-  async function runBenchmark(lengths: number[]) {
+  function applyCellState(key: BenchCellKey, state: CellState) {
+    setCells((current) => ({ ...current, [key]: state }));
+  }
+
+  // The single run path. The UI buttons and window.__bench.run() both end up here.
+  async function execute(
+    opts: RunOpts,
+    signals: { onProgress: (progress: { done: number; total: number; current: string | null }) => void },
+  ) {
+    if (busyRef.current) throw new Error("bench: a run is already in progress");
+    busyRef.current = true;
+    const config: SessionConfig = {
+      ...baseConfig(),
+      lengths: opts.lengths ?? textLengths,
+      strategies: opts.strategies ?? strategies,
+      warmup: opts.warmup ?? warmup,
+      iterations: opts.iterations ?? iterations,
+      batchSize: opts.batchSize,
+      maxDurationMs: opts.maxDurationMs,
+      cooldownMs: opts.cooldownMs,
+      font: opts.font,
+    };
+    const total = config.lengths.length * config.strategies.length;
+    let done = 0;
+    setBenchStatus("running");
     setRunning(true);
     setPreWarmState("idle");
     setCells(createInitialCells(strategies, textLengths));
-    for (const strategyName of strategies) {
-      if (!activeStrategies.has(strategyName)) continue;
-      await runStrategyForLengths(strategyName, lengths);
+    const startedAt = new Date();
+    try {
+      const results = await runSession(config, {
+        onCellState: applyCellState,
+        onCellStart: (key) => signals.onProgress({ done, total, current: key }),
+        onCellDone: () => {
+          done += 1;
+          signals.onProgress({ done, total, current: null });
+        },
+      });
+      const record = buildPageRunRecord({
+        experiment,
+        label: opts.label,
+        startedAt,
+        finishedAt: new Date(),
+        env: collectPageEnv(),
+        config,
+        cells: results,
+      });
+      setBenchStatus("done");
+      return record;
+    } catch (error) {
+      setBenchStatus("error");
+      throw error;
+    } finally {
+      busyRef.current = false;
+      setRunning(false);
     }
-    setRunning(false);
+  }
+
+  // Always points at the latest render's execute(), so the registered adapter never goes stale.
+  const executeRef = useRef(execute);
+  executeRef.current = execute;
+
+  useEffect(() => {
+    const api = installBenchApi({
+      experiment,
+      run: (opts, signals) => executeRef.current(opts, signals),
+    });
+    apiRef.current = api;
+
+    const auto = parseAutoParams(window.location.search);
+    if (auto && !autoStartedRef.current) {
+      autoStartedRef.current = true;
+      void waitForFonts()
+        .then(() => api.run(auto))
+        .catch(() => {});
+    }
+    return () => {
+      if (window.__bench === api) delete window.__bench;
+    };
+  }, []);
+
+  function runBenchmark(lengths: number[]) {
+    const active = strategies.filter((s) => activeStrategies.has(s));
+    void apiRef.current?.run({ lengths, strategies: active }).catch(() => {});
   }
 
   async function retryStrategy(strategyName: StrategyName) {
-    if (running) return;
+    if (running || busyRef.current) return;
+    busyRef.current = true;
     setCells((prev) => {
       const next = { ...prev };
       for (const length of textLengths) {
-        next[keyFor(strategyName, length)] = { kind: "pending" };
+        next[cellKey(strategyName, length)] = { kind: "pending" };
       }
       return next;
     });
     setRunning(true);
-    await runStrategyForLengths(strategyName, textLengths);
-    setRunning(false);
+    try {
+      await runStrategyCells(strategyName, textLengths, baseConfig(), { onCellState: applyCellState });
+    } finally {
+      busyRef.current = false;
+      setRunning(false);
+    }
   }
 
   async function preWarm() {
+    busyRef.current = true;
     setRunning(true);
     setPreWarmState("running");
     await waitForFonts();
@@ -255,6 +266,7 @@ export function BenchRunner({
       } catch {}
       await waitForIdle();
     }
+    busyRef.current = false;
     setRunning(false);
     setPreWarmState("done");
   }
@@ -263,7 +275,7 @@ export function BenchRunner({
   function runBenchmarkBtnLabel(): string {
     if (!running) return "[ Run benchmark ]";
     for (const s of strategies) {
-      const cell = cells[keyFor(s, selectedLength)];
+      const cell = cells[cellKey(s, selectedLength)];
       if (cell?.kind === "running" && cell.progress) {
         return cell.phase === "warmup"
           ? `Warming up… ${cell.progress.current} / ${cell.progress.total}`
@@ -280,7 +292,12 @@ export function BenchRunner({
       : "";
 
   return (
-    <div id="bench" className="not-prose my-10">
+    <div
+      id="bench"
+      data-testid="bench"
+      data-bench-status={benchStatus}
+      className="not-prose my-10"
+    >
       <div
         className="rounded-lg p-8 max-w-[700px]"
         style={{ background: "var(--color-surface)", border: "1px solid var(--color-border)" }}

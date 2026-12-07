@@ -395,3 +395,119 @@ Method: one batch is 1000 calls, so its duration in milliseconds is numerically 
 Consequences: the DOM cells, Canvas at 1000 and 5000 characters, and Pretext at 5000 characters were time-limited in these runs. For those cells `p95` and `p99` are computed from far fewer than 1000 samples and sit close to the largest sample. The p50 values are unchanged.
 
 The Experiment 01 page text was corrected in the same period: warmup is 500 calls, a timed sample is a batch mean, Canvas measures words in setup and not in the timed call, and the Canvas line height is a fixed 24px. No numbers in this file were changed.
+
+---
+
+## Stage 2: Bulk Measurement
+
+**Date:** 2026-08-23
+**Experiment:** `02-bulk`
+**Status:** In progress — fixtures calibrated (AXV-627), timings pending (AXV-631)
+
+### Fixture calibration (AXV-627)
+
+Experiment 01 fed every strategy `loremOfLength(n)`: one 19-word lorem string
+repeated until it reached the target length. At single-measurement scale that
+is harmless — the repetition inside one paragraph is part of the input under
+test. At bulk scale, feeding N *copies* of that paragraph stops being a neutral
+input and becomes the mechanism under measurement:
+
+| Fixture                        | Tokens | Word types | Repeat rate |
+|--------------------------------|--------|------------|-------------|
+| `loremOfLength(500)` × 1000     | 79 000 | **19**     | **99.98 %** |
+| `bulkFixture(1000)`             | 73 259 | 8 837      | 87.94 %     |
+
+Canvas caches a width per word, and `@chenglou/pretext` keeps a global
+`segmentMetricCaches`. With 19 distinct word types both caches are fully warm
+after the first paragraph, so the reported "cost per paragraph" at N = 1000 is
+largely cache lookup cost. No real corpus behaves that way.
+
+#### Generator
+
+`bulkFixture(n, { seed, meanChars, spreadChars, identical, punctuation,
+vocabularySize })` in `src/lib/bench/text-fixtures.ts`.
+
+- **Seeded.** mulberry32, integer arithmetic only, so the same seed yields the
+  same corpus in every engine. Default seed `0x9e3779b9`.
+- **Per-paragraph streams.** Paragraph *i* is derived from `(seed, i)` alone,
+  so with `vocabularySize` pinned, `bulkFixture(100)` is a prefix of
+  `bulkFixture(10000)` and an N-sweep varies N and nothing else.
+- **Open vocabulary.** A closed word list cannot fix the problem — with 62
+  words and 1000 paragraphs every type is still seen hundreds of times. The
+  vocabulary is instead ~180 real Latin words (the head) plus generated Latin
+  forms (the tail), sampled Zipf–Mandelbrot (`s = 1.07`, `q = 2.7`), sized
+  by Heaps' law `V = 18 · tokens^0.5`.
+- **Punctuation on by default.** `word` and `word,` are two different cache
+  keys in all three strategies, exactly as in real text. `punctuation: false`
+  turns it off to isolate that effect.
+
+#### Measured parameters — default settings, unpinned vocabulary
+
+`meanChars: 500`, `spreadChars: 150`, `punctuation: true`, `seed: 0x9e3779b9`.
+
+| N      | mean chars | sd chars | min | max | tokens  | types  | repeat rate |
+|--------|-----------|----------|-----|-----|---------|--------|-------------|
+| 10     | 487.0     | 77.3     | 378 | 625 | 896     | 356    | 60.27 %     |
+| 100    | 501.0     | 84.9     | 358 | 659 | 8 103   | 1 845  | 77.23 %     |
+| 1 000  | 509.8     | 87.4     | 352 | 677 | 73 259  | 8 837  | 87.94 %     |
+| 10 000 | 507.1     | 87.5     | 350 | 686 | 672 183 | 38 105 | 94.33 %     |
+
+**Length distribution.** Target length is uniform over `[mean − spread,
+mean + spread]` = [350, 650]; theoretical sd of that uniform is
+`150 / √3 = 86.6`, measured 87.4 at N = 1000. **Fixed values for Stage 2:
+mean 500 chars, spread ±150 chars, realised mean ≈ 510 chars, realised
+sd ≈ 87 chars.**
+
+The realised mean runs ~2 % over target because a paragraph closes on a
+sentence boundary: generation stops at the first sentence end at or past the
+target, overshooting by at most one word plus a full stop (observed max 686 for
+a 650 ceiling). Lower bound is exact — no paragraph is ever shorter than
+`mean − spread`.
+
+**Vocabulary realism.** Heaps coefficient `K = types / √tokens` measured at
+20.5 (N = 100), 32.6 (N = 1000), 46.5 (N = 10 000). The Brown corpus sits at
+K ≈ 50. So the fixture is never *more* diverse than real English prose — it is
+at ~41 % of Brown-scaled type counts at N = 100 and ~93 % at N = 10 000. Bias
+is conservative in the direction that understates the correction, which is the
+safe direction: the artefact being removed is at least this large, not at most.
+
+#### Control condition — `identical: true`
+
+N references to one paragraph of exactly `meanChars`, drawn from the same
+vocabulary and seed as its distinct-mode counterpart at that N. It reproduces
+the old fixture's cache behaviour on purpose, so the artefact is measurable
+rather than argued:
+
+| N      | types (distinct) | types (identical) | repeat (distinct) | repeat (identical) | total chars ratio |
+|--------|------------------|-------------------|-------------------|--------------------|-------------------|
+| 100    | 1 845            | 71                | 77.23 %           | 99.13 %            | 1.010             |
+| 1 000  | 8 837            | 69                | 87.94 %           | 99.91 %            | 0.994             |
+| 10 000 | 38 105           | 58                | 94.33 %           | 99.99 %            | 0.986             |
+
+The control's own type count drifts slightly with N because the vocabulary it
+draws from is sized from N — it stays paired with its distinct-mode
+counterpart rather than fixed. Pin `vocabularySize` to hold one control
+paragraph across a sweep.
+
+Total character count matches between the two modes within 1.5 % by
+construction. Three things the control deliberately does **not** hold constant,
+all of which belong in the write-up:
+
+1. **Length variance.** Zero in the control, sd ≈ 87 in distinct mode. There is
+   no way to hold both content and length distribution constant at once.
+2. **Reference identity.** The control returns N references to one string, not
+   N equal strings. That is what the old fixture did, so it is the right
+   control — but a Map keyed by string may fast-path identical references, and
+   part of the delta could be that rather than content caching.
+3. **Pinned vs. unpinned vocabulary.** Pinning `vocabularySize` at the top of
+   an N-sweep buys prefix stability but makes the small-N steps *more* diverse
+   than real prose: at N = 10 against a 13 805-word vocabulary the repeat rate
+   drops to 33.9 %, against 60.3 % unpinned. Pin for sweeps where N is the
+   variable; leave unpinned when a single N is being characterised on its own.
+
+#### Cost
+
+Generating 10 000 paragraphs (5.1 MB) takes ~180 ms in Node 22. One-time, and
+outside every timed section, but the bulk runner must generate before
+`performance.now()` starts, not lazily inside the measured loop.
+

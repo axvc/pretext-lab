@@ -21,11 +21,11 @@ benchmark pipeline before using it for broader comparisons.
 
 - Text lengths: 10, 100, 1000, and 5000 characters from a deterministic lorem fixture.
 - Width: 600px.
-- Font: `16px "Inter"`.
-- Line height: `1.5` for DOM and Canvas, `24px` for Pretext.
-- Warmup: 100 calls per cell.
-- Timed iterations: 1000 calls per cell.
-- Reported values: `p50`, `p95`, and `p99`, formatted in microseconds.
+- Font: `16px "Inter"`. The page does not load Inter, so the browser uses an installed copy of Inter if the machine has one and a fallback font otherwise. Which one applied on the test machine was not recorded.
+- Line height: CSS `1.5` for DOM (24px at this font size), a fixed `24px` for Canvas and Pretext.
+- Warmup: 500 untimed calls per cell.
+- Timed samples: up to 1000 per cell. Each sample is the mean time per call over one batch of 1000 calls. The runner stops starting new batches once 5000 ms of timed work has passed, so a cell can end with fewer than 1000 samples.
+- Reported values: `p50`, `p95`, and `p99` of those per-batch means, formatted in microseconds.
 
 <BenchRunner client:load textLengths={[10, 100, 1000, 5000]} strategies={["dom", "canvas", "pretext"]} containerWidthPx={600} />
 
@@ -35,16 +35,42 @@ The DOM strategy appends a hidden element to `document.body`, forces layout with
 `offsetHeight`, then removes the element. Detached fragments are avoided because
 they are unrealistically fast for this workload.
 
-The Canvas strategy uses `ctx.measureText` with a simple greedy word wrap helper.
-It does not model hyphenation, CJK line breaking, soft hyphens, bidi behavior, or
+The Canvas strategy calls `ctx.measureText` once for each distinct word during
+setup and keeps the widths in a map. The timed call runs a simple greedy word
+wrap over those cached widths, so it contains no `measureText` calls. It does
+not model hyphenation, CJK line breaking, soft hyphens, bidi behavior, or
 browser-specific text shaping details.
 
 The Pretext strategy runs `prepare(text, '16px "Inter"')` once per text length,
 then calls `layout(handle, 600, 24)` inside the timed loop. The separate
-`Pretext prepare` row reports the per-length preparation cost.
+`Pretext prepare` row is a single call per text length, timed once at the
+browser's timer precision. It is not a distribution, and early calls in a run
+can include first-use costs.
 
 ## Reading the numbers
 
 Each table cell is one strategy and one text length. The three values are the
-median, 95th percentile, and 99th percentile of the measured call duration. The
-numbers are local to the browser tab, machine load, and font state for this run.
+median, 95th percentile, and 99th percentile of the per-batch mean call
+duration described in Setup. They describe the spread between batches of 1000
+calls, not between individual calls. The numbers are local to the browser tab,
+machine load, and font state for this run.
+
+## Sample counts
+
+The table shows the configured limit of 1,000 iterations in its caption, not
+the number of samples a cell actually collected. Cells with slow calls reach the
+5000 ms limit first. Estimated from the calibration medians, this applied on the
+test machine to every DOM cell, to Canvas at 1000 and 5000 characters, and to
+Pretext at 5000 characters. The DOM cell at 5000 characters collected roughly 15
+to 60 samples, depending on the browser. The sample count was not recorded, so
+these figures are estimates. With so few samples, `p95` and `p99` sit close to
+the largest sample. Treat them as descriptions of that run, not as stable tail
+estimates.
+
+## Corrections
+
+December 2026: this page previously gave the warmup as 100 calls, described
+1000 timed calls per cell, gave the Canvas line height as `1.5`, said Canvas
+measures text inside the timed call, and described the percentiles as taken
+over single calls. The text above now matches the code. No published number
+was changed.

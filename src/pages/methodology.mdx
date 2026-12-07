@@ -6,7 +6,7 @@ description: How experiments in this lab are run, measured, and reported.
 
 # Methodology
 
-This page documents how Experiment 01 was run. The test machine was a [MACHINE SPEC — e.g. MacBook Pro M4 Pro, N GB unified memory]:
+This page documents how Experiment 01 was run. The test machine was a Mac mini (2024) with an Apple M4 chip and 16 GB of memory, running:
 - macOS Tahoe 26.3
 - Chrome 148.0.7778.97 (arm64 native)
 - Firefox 150.0.1
@@ -22,7 +22,7 @@ Each measurement uses two layers of indirection from a naïve `for` loop.
 The first layer is **warm-up**: 500 untimed iterations of the operation
 under test, run before any timing begins. These exist to push the JIT
 into steady state, populate caches, and trigger any library-internal
-lazy initialisation. The 500 figure isn't arbitrary — for the simplest
+lazy initialisation. The 500 figure isn't arbitrary. For the simplest
 operations (Pretext arithmetic) about 50 are enough; for branchy paths
 (DOM measurement) 200–500 stabilises run-over-run. 500 is the
 conservative default.
@@ -45,25 +45,35 @@ calls when the return value is unused. After the loop, `sink` is
 checked against an impossible value (`0xDEADBEEF`) so the optimiser
 is forced to keep the call.
 
-Default config: `warmup: 500`, `iterations: 1000`, `batchSize: 1000`.
-Per-experiment overrides are documented at the top of each experiment
-page.
+Default config of the benchmark page: `warmup: 500`, `iterations: 1000`,
+`batchSize: 1000`, `maxDurationMs: 5000`. The timed loop stops starting new
+batches once `maxDurationMs` of timed work has passed, so a cell with slow calls
+ends with fewer than `iterations` samples. A report should state the number of
+samples `n` for every cell. Experiment 01 does not, and its sample counts are
+estimated in the calibration notes. Per-experiment overrides are documented at
+the top of each experiment page.
 
 ## What gets reported
 
 Each measurement reports three percentiles: **p50** (median), **p95**,
-**p99**. Means are not reported — they hide tail behaviour, which for
-some operations is where the interesting story lives.
+**p99**. Means of the samples are not reported because they hide tail
+behaviour, which for some operations is where the interesting story lives.
 
-Cross-browser benchmarks always report **three columns** — Chrome
-(Blink), Firefox (Gecko), Safari (WebKit) — never an average. Browser
-engines have different cost models — averaging across them produces
+Each percentile is taken over the per-batch means described above, so it
+describes the spread between batches of 1000 calls, not between individual
+calls. With a small `n`, `p95` and `p99` sit close to the largest sample.
+
+Cross-browser benchmarks always report **three columns**: Chrome
+(Blink), Firefox (Gecko), Safari (WebKit), never an average. Browser
+engines have different cost models. Averaging across them produces
 numbers that describe no real browser.
 
 ## Build conditions
 
-Every published number comes from a production build
-(`pnpm build && pnpm preview`). Dev-mode numbers are useful only for
+Published Chrome and Safari numbers for Experiment 01 come from a
+production build (`pnpm build && pnpm preview`). The Firefox numbers in
+the calibration notes were taken on a dev build and will be re-measured
+on production in a follow-up run. Dev-mode numbers are useful only for
 confirming the benchmark works at all; framework dev middleware adds
 non-uniform overhead that can double measurements on small inputs while
 disappearing on large ones (see Experiment 01 for the asymmetric case).
@@ -73,7 +83,7 @@ can be 50–70× worse than DevTools-closed p99s for sub-microsecond
 operations (also documented in Experiment 01). When this matters, it's
 called out per measurement.
 
-Incognito mode is used optionally — on the test machine, the difference
+Incognito mode is used optionally. On the test machine, the difference
 vs. a regular profile was within ±2%. With heavier extension loads this
 could differ; if a measurement looks suspicious, an incognito re-run is
 the first sanity check.
@@ -91,4 +101,4 @@ This lab measures single-call costs of layout-related operations across browsers
 
 These boundaries are explicit so readers can decide whether the numbers
 here are load-bearing for their use case. Some of them may come into
-scope for later experiments — when they do, this page will note it.
+scope for later experiments. When they do, this page will note it.

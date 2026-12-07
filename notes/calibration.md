@@ -511,3 +511,53 @@ Generating 10 000 paragraphs (5.1 MB) takes ~180 ms in Node 22. One-time, and
 outside every timed section, but the bulk runner must generate before
 `performance.now()` starts, not lazily inside the measured loop.
 
+
+---
+
+## 2026-12-07: Mac mini driver spike (AXV-752)
+
+Driver-spike calibration for publishable Exp 01 runs on stock Chrome, stock Firefox, and real Safari via `safaridriver`. Records whether Playwright WebKit on macOS may be labelled as a Safari proxy.
+
+**Status:** Spike data only. Raw JSON kept off-repo. These numbers are not Exp 01 addendum results and are not published as such.
+
+### Host
+
+- **Machine:** Mac mini Mac16,10 (Apple M4), macOS 27.0.1 (26A434)
+- **Build under test:** `4dd34df70f76217cf7fd09b6e7d787c0f2ec933f`, served with `pnpm preview` on 127.0.0.1:4321
+- **Safari:** 27.0.1 via safaridriver
+- **Chrome:** 158.0.8127.108
+- **Firefox:** 161.0.1 (app updates disabled; driven via geckodriver 0.37.1 `--connect-existing`)
+- **Playwright WebKit:** 27.2 on macOS
+
+### Method
+
+5 runs per condition. Reported value is the median of the five p50 values, with min..max. All DOM 5000 and Canvas 5000 cells were truncated, so only p50 is reported, per the percentile policy (p95 only at n>=100, p99 only at n>=500, truncated cells p50 only). Timer resolution: Chrome 0.1 ms; Safari, WebKit, and Firefox 1 ms. Safari `crossOriginIsolated` = false.
+
+All values in microseconds (µs).
+
+| Condition | DOM 5000 | Canvas 5000 |
+|-----------|----------|-------------|
+| Chrome headed | 210.45 (208.95..211.7) | 34.7 (34.5..35.0) |
+| Chrome headless | 213.15 (212.4..213.7) | 34.8 (34.7..34.9) |
+| Firefox headed | 81 (81..82) | 22 (22..22) |
+| Firefox headless | 82 (82..82) | 22 (22..22) |
+| Safari headed | 71 (71..71) | 24 (24..24) |
+| WebKit headed (macOS) | 83 (82..83) | 32 (32..32) |
+
+### (1) Chrome reproduction
+
+Chrome headed vs Exp 01 prod baseline (DOM 5000 = 232.75 µs, Canvas 5000 = 35.80 µs): -9.6% DOM, -3.1% Canvas. Inside the ±15% bar. Pass.
+
+Safari headed vs its Exp 01 reference (87 / 29 µs): -18.4% / -17.2%, with zero spread. That is a systematic shift, most likely from the OS change (macOS 26.3 to 27.0.1) and the Safari version change. Safari numbers are not comparable to Exp 01 across versions; Exp 02 needs a fresh Safari baseline.
+
+### (2) Headless vs headed
+
+Chrome headless vs headed: +1.3% DOM, +0.3% Canvas. Firefox headless vs headed: +1.2% DOM, 0% Canvas. Headless is acceptable as an internal proxy (CI, smoke). Published numbers stay headed.
+
+### (3) WebKit on macOS vs real Safari
+
+Playwright WebKit headed (macOS) vs Safari headed: +16.9% DOM, +33.3% Canvas. DOM/Canvas ratio 2.6 vs 3.0. Fails the ±15% tolerance.
+
+### Decision
+
+Publish only real Safari driven by safaridriver. Playwright WebKit on macOS is not allowed as a labelled Safari proxy.

@@ -5,9 +5,14 @@ export type PreparedMeasurer = {
   teardown?: () => void;
 };
 
+export type PrepareOpts = {
+  /** CSS font shorthand. Defaults to BENCH_FONT. */
+  font?: string;
+};
+
 export type Strategy = {
   name: StrategyName;
-  prepareForText: (text: string) => Promise<{
+  prepareForText: (text: string, opts?: PrepareOpts) => Promise<{
     setupMs: number;
     measurer: PreparedMeasurer;
   }>;

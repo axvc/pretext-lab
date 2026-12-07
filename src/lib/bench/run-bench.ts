@@ -3,7 +3,7 @@ import type { BenchOpts, BenchResult, BenchSpec } from "./types";
 // performance.now() has reduced precision (~100µs in Chrome) due to Spectre mitigations:
 // https://developer.mozilla.org/en-US/docs/Web/API/Performance/now#reduced_time_precision
 // Batching amortises the overhead: time batchSize calls together and divide by batchSize.
-const DEFAULTS = {
+export const BENCH_DEFAULTS = {
   warmup: 50,
   iterations: 1000,
   batchSize: 1000,
@@ -25,13 +25,14 @@ export async function runBench(
   const isLegacy = typeof arg === "function";
   const spec: BenchSpec = isLegacy ? { measure: arg } : arg;
 
-  const warmup = opts.warmup ?? DEFAULTS.warmup;
-  const iterations = opts.iterations ?? DEFAULTS.iterations;
-  const batchSize = opts.batchSize ?? DEFAULTS.batchSize;
-  const maxDurationMs = opts.maxDurationMs ?? DEFAULTS.maxDurationMs;
+  const warmup = opts.warmup ?? BENCH_DEFAULTS.warmup;
+  const iterations = opts.iterations ?? BENCH_DEFAULTS.iterations;
+  const batchSize = opts.batchSize ?? BENCH_DEFAULTS.batchSize;
+  const maxDurationMs = opts.maxDurationMs ?? BENCH_DEFAULTS.maxDurationMs;
   const { onProgress } = opts;
 
   let setupMs: number | null = null;
+  let truncated = false;
   if (spec.setup) {
     const t0 = performance.now();
     await spec.setup();
@@ -57,7 +58,10 @@ export async function runBench(
     let lastProgress = -Infinity;
 
     for (let i = 0; i < iterations; i++) {
-      if (performance.now() - start > maxDurationMs) break;
+      if (performance.now() - start > maxDurationMs) {
+        truncated = true;
+        break;
+      }
       const t0 = performance.now();
       for (let j = 0; j < batchSize; j++) {
         sink += Number(await spec.measure()) | 0;
@@ -74,5 +78,5 @@ export async function runBench(
     await spec.teardown?.();
   }
 
-  return isLegacy ? timings : { setupMs, timings };
+  return isLegacy ? timings : { setupMs, timings, truncated };
 }

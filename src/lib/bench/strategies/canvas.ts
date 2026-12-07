@@ -38,14 +38,14 @@ export function wrapWords(
 
 export const canvasStrategy: Strategy = {
   name: "canvas",
-  prepareForText: async (text: string) => {
+  prepareForText: async (text: string, opts) => {
     const canvas = document.createElement("canvas");
     const ctx = canvas.getContext("2d");
     if (!ctx) {
       throw new Error("Canvas 2D context is unavailable");
     }
 
-    ctx.font = BENCH_FONT;
+    ctx.font = opts?.font ?? BENCH_FONT;
 
     const spaceWidth = ctx.measureText(" ").width;
     const words = text.split(/\s+/).filter((w) => w.length > 0);

@@ -15,6 +15,8 @@ export type BenchSpec = {
 export type BenchResult = {
   setupMs: number | null;
   timings: number[];
+  /** True when the timed loop stopped on maxDurationMs before reaching `iterations`. */
+  truncated: boolean;
 };
 
 export type BenchSummary = {

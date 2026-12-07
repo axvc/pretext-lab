@@ -4,14 +4,15 @@ import type { Strategy } from "./types";
 
 export const pretextStrategy: Strategy = {
   name: "pretext",
-  prepareForText: async (text: string) => {
+  prepareForText: async (text: string, opts) => {
+    const font = opts?.font ?? BENCH_FONT;
     const t0 = performance.now();
     let handle: ReturnType<typeof prepare>;
     try {
-      handle = prepare(text, BENCH_FONT);
+      handle = prepare(text, font);
     } catch (err) {
       if (err instanceof RangeError) {
-        throw new RangeError(`Pretext rejected font "${BENCH_FONT}": ${err.message}`);
+        throw new RangeError(`Pretext rejected font "${font}": ${err.message}`);
       }
       throw err;
     }

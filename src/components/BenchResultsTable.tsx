@@ -1,13 +1,9 @@
 import type { BenchSummary } from "@/lib/bench/types";
 import type { StrategyName } from "@/lib/bench/strategies/types";
+import type { CellKey, CellState } from "@/lib/bench/session";
 
-export type CellState =
-  | { kind: "pending" }
-  | { kind: "running"; phase: "warmup" | "iter"; progress?: { current: number; total: number } }
-  | { kind: "done"; summary: BenchSummary; setupMs: number }
-  | { kind: "error"; message: string };
-
-export type BenchCellKey = `${StrategyName}-${number}`;
+export type { CellState };
+export type BenchCellKey = CellKey;
 
 const strategyLabels: Record<StrategyName, string> = {
   dom: "DOM",
@@ -83,6 +79,8 @@ export function BenchResultsSingle({ length, strategies, cells, iterations, onRe
           return (
             <div
               key={strategy}
+              data-testid={`cell-${strategy}-${length}`}
+              data-state={cell.kind}
               className="flex items-center font-mono text-[13px] py-3"
               style={{ borderBottom: "1px solid var(--color-border)", color: "var(--color-fg)" }}
             >
@@ -114,7 +112,11 @@ export function BenchResultsSingle({ length, strategies, cells, iterations, onRe
                 </>
               ) : cell.kind === "error" ? (
                 <>
-                  <span className="flex-1 text-[12px]" style={{ color: "var(--color-error)" }}>
+                  <span
+                    data-testid="bench-error"
+                    className="flex-1 text-[12px]"
+                    style={{ color: "var(--color-error)" }}
+                  >
                     {cell.message}
                   </span>
                   {onRetry && (
@@ -143,6 +145,7 @@ export function BenchResultsSingle({ length, strategies, cells, iterations, onRe
           if (cell?.kind !== "done" && cell?.kind !== "running") return null;
           return (
             <div
+              data-testid={`prepare-pretext-${length}`}
               className="flex items-center font-mono text-[12px] py-2"
               style={{ color: "var(--color-dim)", borderBottom: "1px solid var(--color-border)" }}
             >

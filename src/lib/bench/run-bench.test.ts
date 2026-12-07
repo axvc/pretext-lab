@@ -131,3 +131,23 @@ describe("runBench (batched timing)", () => {
     expect(calls).toBe(3 + 4 * 10);
   });
 });
+
+describe("runBench (truncated flag)", () => {
+  it("is false when all iterations complete", async () => {
+    const result = await runBench(
+      { measure: () => {} },
+      { warmup: 0, iterations: 5, batchSize: 1, maxDurationMs: 5000 },
+    );
+    expect(result.truncated).toBe(false);
+    expect(result.timings).toHaveLength(5);
+  });
+
+  it("is true when maxDurationMs stops the loop before `iterations`", async () => {
+    const result = await runBench(
+      { measure: () => new Promise<void>((resolve) => setTimeout(resolve, 5)) },
+      { warmup: 0, iterations: 1000, batchSize: 1, maxDurationMs: 30 },
+    );
+    expect(result.truncated).toBe(true);
+    expect(result.timings.length).toBeLessThan(1000);
+  });
+});

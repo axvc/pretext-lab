@@ -144,6 +144,11 @@ export const HostSchema = z.looseObject({
 
 export const BuildSchema = z.looseObject({
   gitSha: z.string().regex(/^[0-9a-f]{7,40}$/),
+  /**
+   * Set when `results:wrap --git-sha` overrode the working-tree HEAD.
+   * Absent (or false) means the SHA was taken from the checkout that ran wrap.
+   */
+  gitShaOverridden: z.boolean().optional(),
   gitDirty: z.boolean(),
   branch: z.string().min(1),
   buildMode: z.enum(["prod", "dev", "unknown"]),

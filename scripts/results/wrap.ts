@@ -4,6 +4,7 @@ import path from "node:path";
 import { parseArgs } from "node:util";
 import { RUN_KINDS, parsePageRunRecord, type RunKind } from "../../src/lib/results/schema";
 import { wrapPageRecord } from "../../src/lib/results/store";
+import { resolveWrapGitSha } from "./git-sha";
 import { fail, paths, readJson, writeJson } from "./io";
 
 /**
@@ -12,7 +13,7 @@ import { fail, paths, readJson, writeJson } from "./io";
  *
  * pnpm results:wrap export.json --machine "Mac mini M4" --os "macOS 26.3" --browser-version 26.3 \
  *   --build-mode prod --kind benchmark --devtools closed --idle-gate passed [--campaign id] [--url ...]
- *   [--git-sha <sha>]  override when the export was built from a different checkout
+ *   [--git-sha <full-40-char-sha>]  override when the export was built from a different checkout
  */
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8" }).trim();
 const pkgVersion = (name: string) =>
@@ -45,8 +46,13 @@ if (!page.ok) fail(`${file} is not a page record:\n${page.errors.map((e) => `  $
 const osMatch = /^(.*?)\s+(\S+)$/.exec(values.os);
 if (!osMatch) fail('--os must look like "macOS 26.3"');
 
-const gitSha = values["git-sha"] ?? git("rev-parse", "HEAD");
-if (!/^[0-9a-f]{7,40}$/.test(gitSha)) fail("--git-sha must be a 7-40 character hex SHA");
+let gitSha: string;
+let gitShaOverridden: boolean;
+try {
+  ({ gitSha, gitShaOverridden } = resolveWrapGitSha({ override: values["git-sha"] }));
+} catch (error) {
+  fail(error instanceof Error ? error.message : String(error));
+}
 
 try {
   const record = wrapPageRecord({
@@ -68,6 +74,7 @@ try {
     },
     build: {
       gitSha,
+      ...(gitShaOverridden ? { gitShaOverridden: true } : {}),
       gitDirty: git("status", "--porcelain").length > 0,
       branch: git("rev-parse", "--abbrev-ref", "HEAD"),
       buildMode: values["build-mode"] as "prod",

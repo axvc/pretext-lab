@@ -34,7 +34,8 @@ pnpm results:wrap export.json --machine "Mac mini M4" --os "macOS 26.3" --browse
   --build-mode prod --kind benchmark --devtools closed --idle-gate passed --campaign exp01-addendum-2026-12 \
   --font-resolved true --canary-cell pretext-100 --canary-start 0.0020 --canary-end 0.0020
 # Run wrap from the checkout that built the page: git SHA and dirty flag are read from the working tree.
-# Use --git-sha <sha> when wrapping an export built from a different checkout.
+# Use --git-sha <full-40-char-sha> when wrapping an export built from a different checkout.
+# The SHA must exist in this repo (`git cat-file -e <sha>^{commit}`); the record then sets build.gitShaOverridden.
 
 # 2. Check acceptance
 pnpm results:check results/local/<runId>.json

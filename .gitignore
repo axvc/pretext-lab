@@ -15,3 +15,8 @@ llm-project-instructions.md
 # LLM context layer — local only
 .wiki/
 .claude/commands/
+
+# Playwright
+test-results/
+playwright-report/
+results/local/

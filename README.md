@@ -36,7 +36,11 @@ pnpm build        # static site to ./dist
 pnpm preview      # serve ./dist
 pnpm test         # vitest run
 pnpm check        # astro + tsc diagnostics
+pnpm e2e:install:local   # one time, Chromium and Firefox for e2e
+pnpm e2e:local           # Playwright smoke suite, builds and previews the site
 ```
+
+The Playwright suite checks that pages load, the Experiment 01 runner works and the automation API behaves as documented. It does not assert timings and its numbers are not benchmark results. WebKit runs in CI only.
 
 ## How experiments are structured
 

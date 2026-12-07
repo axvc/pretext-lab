@@ -1,195 +1,266 @@
-import { mkdirSync, writeFileSync, rmSync } from "node:fs";
-import os from "node:os";
 import path from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 import type { Exec, ExecResult } from "./exec";
+import type { HostSnapshot } from "./host-env";
 import { runPreflight } from "./preflight";
+
+const HEAD = "cccccccccccccccccccccccccccccccccccccccc";
+const HOME = "/tmp/pretext-bench-home";
+const ROOT = "/tmp/pretext-bench-root";
+const MARKER = path.join(ROOT, "dist-bench", "bench-build.json");
+const CHROME_APP = "/Applications/Google Chrome.app";
+const FIREFOX_APP = "/Applications/Firefox.app";
+const SAFARI_APP = "/Applications/Safari.app";
+const SAFARIDRIVER = "/usr/bin/safaridriver";
+const CACHED_CHROMEDRIVER = path.join(HOME, ".cache", "pretext-lab", "drivers", "chromedriver");
+const CACHED_GECKODRIVER = path.join(HOME, ".cache", "pretext-lab", "drivers", "geckodriver");
 
 function ok(stdout: string, stderr = ""): ExecResult {
   return { stdout, stderr, code: 0 };
 }
-
-function fail(stderr: string, code = 1): ExecResult {
+function fail(stderr = "", code = 1): ExecResult {
   return { stdout: "", stderr, code };
 }
 
-function makeRoot(marker?: object): string {
-  const root = path.join(os.tmpdir(), `pretext-bench-preflight-${Date.now()}-${Math.random().toString(16).slice(2)}`);
-  mkdirSync(path.join(root, "dist-bench"), { recursive: true });
-  if (marker) {
-    writeFileSync(path.join(root, "dist-bench", "bench-build.json"), JSON.stringify(marker));
-  }
-  return root;
+function quietHost(over: Partial<HostSnapshot> = {}): HostSnapshot {
+  return {
+    os: { name: "macOS", version: "27.0.1", build: "25A362" },
+    cpu: "Apple M4",
+    model: "Mac16,10",
+    cores: 10,
+    memGB: 16,
+    arch: "arm64",
+    loadavg1: 0.2,
+    power: "AC",
+    thermal: { throttled: false, raw: "CPU_Speed_Limit = 100" },
+    top: [{ name: "WindowServer", cpu: 1 }],
+    hidIdleSec: 400,
+    ...over,
+  };
 }
 
-const HEAD = "cccccccccccccccccccccccccccccccccccccccc";
+function cleanMarker(over: Record<string, unknown> = {}) {
+  return {
+    gitSha: HEAD,
+    gitDirty: false,
+    branch: "main",
+    flags: ["BENCH_INCLUDE_DRAFTS"],
+    builtAt: "2026-12-07T00:00:00.000Z",
+    outDir: "dist-bench",
+    ...over,
+  };
+}
+
+type Harness = {
+  files: Map<string, string>;
+  existing: Set<string>;
+  execImpl: Exec;
+};
 
 function baseExec(overrides: Record<string, ExecResult | ((args: string[]) => ExecResult)> = {}): Exec {
   return async (cmd, args) => {
     const key = `${cmd} ${args.join(" ")}`;
     for (const [pattern, value] of Object.entries(overrides)) {
-      if (key.includes(pattern) || key === pattern) {
+      if (key === pattern || key.includes(pattern) || cmd === pattern || key.startsWith(pattern)) {
         return typeof value === "function" ? value(args) : value;
       }
     }
     if (cmd === "git" && args[0] === "rev-parse" && args[1] === "HEAD") return ok(HEAD);
     if (cmd === "git" && args[0] === "status") return ok("");
-    if (cmd === "sw_vers") return ok("macOS");
-    if (cmd === "sysctl") {
-      if (args.includes("vm.loadavg")) return ok("{ 0.20 0.20 0.20 }");
-      if (args.includes("machdep.cpu.brand_string")) return ok("Apple M4");
-      if (args.includes("hw.model")) return ok("Mac16,10");
-      if (args.includes("hw.ncpu")) return ok("10");
-      if (args.includes("hw.memsize")) return ok(String(16 * 1024 ** 3));
-      return ok("0");
-    }
-    if (cmd === "uname") return ok("arm64");
-    if (cmd === "pmset" && args.includes("batt")) return ok("Now drawing from 'AC Power'");
-    if (cmd === "pmset" && args.includes("therm")) return ok("CPU_Speed_Limit = 100");
-    if (cmd === "ps") return ok("%CPU COMM\n 1.0 WindowServer\n");
-    if (cmd === "ioreg") return ok(`"HIDIdleTime" = ${300 * 1e9}`);
     if (cmd === "pgrep") return fail("no match", 1);
-    if (cmd === "defaults") return ok("158.0.1");
-    if (cmd === "which") return ok("/usr/local/bin/chromedriver");
-    if (cmd === "/usr/local/bin/chromedriver" || cmd.endsWith("chromedriver")) return ok("ChromeDriver 158.0.1");
-    if (cmd === "geckodriver" || cmd.endsWith("geckodriver")) return ok("geckodriver 0.35.0");
-    if (cmd === "/usr/bin/safaridriver") return ok("Included with Safari 27.0.1");
+    if (cmd === "defaults") {
+      if (args.includes(path.join(CHROME_APP, "Contents", "Info"))) return ok("158.0.1");
+      if (args.includes(path.join(FIREFOX_APP, "Contents", "Info"))) return ok("161.0.1");
+      if (args.includes(path.join(SAFARI_APP, "Contents", "Info"))) return ok("27.0.1");
+      return ok("1.0.0");
+    }
+    if (cmd === CACHED_CHROMEDRIVER || cmd.endsWith("/chromedriver")) {
+      return ok("ChromeDriver 158.0.1");
+    }
+    if (cmd === CACHED_GECKODRIVER || cmd.endsWith("/geckodriver")) {
+      return ok("geckodriver 0.37.1");
+    }
+    if (cmd === SAFARIDRIVER) return ok("Included with Safari 27.0.1");
+    if (cmd === "which") return fail("not found", 1);
     return fail(`unexpected ${key}`);
   };
 }
 
-const roots: string[] = [];
-afterEach(() => {
-  for (const root of roots) {
-    try {
-      rmSync(root, { recursive: true, force: true });
-    } catch {
-      /* ignore */
-    }
+function harness(over: {
+  marker?: object | null;
+  existing?: string[];
+  exec?: Exec;
+  files?: Record<string, string>;
+} = {}): Harness {
+  const files = new Map<string, string>();
+  if (over.marker !== null) {
+    files.set(MARKER, JSON.stringify(over.marker ?? cleanMarker()));
   }
-  roots.length = 0;
-});
+  for (const [k, v] of Object.entries(over.files ?? {})) files.set(k, v);
 
-describe("runPreflight", () => {
-  it("fails on a dirty tree for kind=benchmark", async () => {
-    const root = makeRoot({
-      gitSha: HEAD,
-      gitDirty: false,
-      branch: "main",
-      flags: ["BENCH_INCLUDE_DRAFTS"],
-      builtAt: new Date().toISOString(),
-      outDir: "dist-bench",
-    });
-    roots.push(root);
-    const result = await runPreflight({
-      kind: "benchmark",
-      browsers: ["chrome"],
-      root,
+  const existing = new Set<string>([
+    MARKER,
+    CHROME_APP,
+    FIREFOX_APP,
+    SAFARI_APP,
+    SAFARIDRIVER,
+    CACHED_CHROMEDRIVER,
+    CACHED_GECKODRIVER,
+    ...(over.existing ?? []),
+  ]);
+  if (over.marker === null) existing.delete(MARKER);
+
+  return {
+    files,
+    existing,
+    execImpl: over.exec ?? baseExec(),
+  };
+}
+
+async function run(
+  h: Harness,
+  opts: {
+    kind?: "benchmark" | "smoke" | "calibration" | "exploratory";
+    browsers?: Array<"chrome" | "firefox" | "safari">;
+    allowNonMac?: boolean;
+    platform?: NodeJS.Platform;
+    hostSnapshot?: HostSnapshot;
+    chromedriver?: string;
+    geckodriver?: string;
+  } = {},
+) {
+  return runPreflight({
+    kind: opts.kind ?? "benchmark",
+    browsers: opts.browsers ?? ["chrome", "firefox", "safari"],
+    exec: h.execImpl,
+    root: ROOT,
+    allowNonMac: opts.allowNonMac,
+    platform: opts.platform ?? "darwin",
+    exists: (p) => h.existing.has(p) || h.files.has(p),
+    readFile: (p) => {
+      const body = h.files.get(p);
+      if (body === undefined) throw new Error(`ENOENT: ${p}`);
+      return body;
+    },
+    homedir: () => HOME,
+    hostSnapshot: opts.hostSnapshot ?? quietHost(),
+    chromedriver: opts.chromedriver,
+    geckodriver: opts.geckodriver,
+  });
+}
+
+describe("runPreflight (injected darwin)", () => {
+  it("happy path: every check passes and ok is true", async () => {
+    const result = await run(harness());
+    expect(result.ok).toBe(true);
+    expect(result.failures).toEqual([]);
+    expect(result.drivers.chrome?.path).toBe(CACHED_CHROMEDRIVER);
+    expect(result.drivers.firefox?.path).toBe(CACHED_GECKODRIVER);
+    expect(result.drivers.safari?.path).toBe(SAFARIDRIVER);
+    expect(result.browserVersions.chrome).toBe("158.0.1");
+    expect(result.gate.status).toBe("passed");
+  });
+
+  it("dirty tree refuses benchmark and only warns for smoke", async () => {
+    const h = harness({
       exec: baseExec({ "git status": ok(" M README.md\n") }),
-      allowNonMac: true,
     });
-    expect(result.ok).toBe(false);
-    expect(result.failures.some((f) => /porcelain|dirty/i.test(f))).toBe(true);
+    const bench = await run(h, { kind: "benchmark" });
+    expect(bench.ok).toBe(false);
+    expect(bench.failures.some((f) => /porcelain|clean tree/i.test(f))).toBe(true);
+
+    const smoke = await run(h, { kind: "smoke" });
+    expect(smoke.failures.some((f) => /porcelain|clean tree/i.test(f))).toBe(false);
+    expect(smoke.warnings.some((w) => /dirty/i.test(w))).toBe(true);
   });
 
-  it("fails on a stale build marker", async () => {
-    const root = makeRoot({
-      gitSha: "dddddddddddddddddddddddddddddddddddddddd",
-      gitDirty: false,
-      branch: "main",
-      flags: ["BENCH_INCLUDE_DRAFTS"],
-      builtAt: new Date().toISOString(),
-      outDir: "dist-bench",
-    });
-    roots.push(root);
-    const result = await runPreflight({
+  it("stale marker, dirty marker, and missing drafts flag each refuse", async () => {
+    const stale = await run(
+      harness({
+        marker: cleanMarker({ gitSha: "dddddddddddddddddddddddddddddddddddddddd" }),
+      }),
+    );
+    expect(stale.ok).toBe(false);
+    expect(stale.failures.some((f) => /gitSha|HEAD|rebuild/i.test(f))).toBe(true);
+
+    const dirtyMarker = await run(harness({ marker: cleanMarker({ gitDirty: true }) }));
+    expect(dirtyMarker.ok).toBe(false);
+    expect(dirtyMarker.failures.some((f) => /gitDirty=true/i.test(f))).toBe(true);
+
+    const noDrafts = await run(harness({ marker: cleanMarker({ flags: [] }) }));
+    expect(noDrafts.ok).toBe(false);
+    expect(noDrafts.failures.some((f) => /BENCH_INCLUDE_DRAFTS/i.test(f))).toBe(true);
+  });
+
+  it("refuses when a target browser is already running", async () => {
+    const result = await run(
+      harness({
+        exec: baseExec({ "pgrep -x Google Chrome": ok("1234\n") }),
+      }),
+      { browsers: ["chrome"] },
+    );
+    expect(result.ok).toBe(false);
+    expect(result.failures.some((f) => /Google Chrome is already running/i.test(f))).toBe(true);
+    expect(result.failures.some((f) => /devtools/i.test(f))).toBe(false);
+  });
+
+  it("chromedriver major mismatch refuses with bench:drivers hint; matching major passes", async () => {
+    const mismatch = await run(
+      harness({
+        exec: baseExec({
+          [CACHED_CHROMEDRIVER]: ok("ChromeDriver 120.0.0"),
+        }),
+      }),
+      { browsers: ["chrome"] },
+    );
+    expect(mismatch.ok).toBe(false);
+    expect(mismatch.failures.some((f) => /major 120 != Chrome major 158/i.test(f))).toBe(true);
+    expect(mismatch.failures.some((f) => /bench:drivers/i.test(f))).toBe(true);
+
+    const match = await run(harness(), { browsers: ["chrome"] });
+    expect(match.ok).toBe(true);
+  });
+
+  it("missing geckodriver and missing safaridriver refuse", async () => {
+    const noGecko = harness();
+    noGecko.existing.delete(CACHED_GECKODRIVER);
+    const gecko = await run(noGecko, { browsers: ["firefox"] });
+    expect(gecko.ok).toBe(false);
+    expect(gecko.failures.some((f) => /geckodriver not found.*bench:drivers/i.test(f))).toBe(true);
+
+    const noSafari = harness();
+    noSafari.existing.delete(SAFARIDRIVER);
+    const safari = await run(noSafari, { browsers: ["safari"] });
+    expect(safari.ok).toBe(false);
+    expect(safari.failures.some((f) => /safaridriver missing/i.test(f))).toBe(true);
+  });
+
+  it("idle gate failure refuses benchmark and only warns for smoke", async () => {
+    const hot = quietHost({ loadavg1: 5, power: "battery", hidIdleSec: 10 });
+    const bench = await run(harness(), { kind: "benchmark", hostSnapshot: hot });
+    expect(bench.ok).toBe(false);
+    expect(bench.failures.some((f) => /idle gate failed/i.test(f))).toBe(true);
+    expect(bench.gate.status).toBe("failed");
+
+    const smoke = await run(harness(), { kind: "smoke", hostSnapshot: hot });
+    expect(smoke.failures.some((f) => /idle gate failed/i.test(f))).toBe(false);
+    expect(smoke.warnings.some((w) => /idle gate failed/i.test(w))).toBe(true);
+  });
+
+  it("non-darwin without --allow-non-mac refuses", async () => {
+    const result = await run(harness(), { platform: "linux", allowNonMac: false });
+    expect(result.ok).toBe(false);
+    expect(result.failures.some((f) => /not darwin/i.test(f))).toBe(true);
+  });
+
+  it("non-darwin smoke with --allow-non-mac continues past the platform check", async () => {
+    const result = await run(harness(), {
+      platform: "linux",
+      allowNonMac: true,
       kind: "smoke",
       browsers: ["chrome"],
-      root,
-      exec: baseExec(),
-      allowNonMac: true,
     });
-    expect(result.ok).toBe(false);
-    expect(result.failures.some((f) => /gitSha|HEAD|rebuild/i.test(f))).toBe(true);
-  });
-
-  it("fails when a target browser is already running", async () => {
-    const root = makeRoot({
-      gitSha: HEAD,
-      gitDirty: false,
-      branch: "main",
-      flags: ["BENCH_INCLUDE_DRAFTS"],
-      builtAt: new Date().toISOString(),
-      outDir: "dist-bench",
-    });
-    roots.push(root);
-    const result = await runPreflight({
-      kind: "benchmark",
-      browsers: ["chrome"],
-      root,
-      exec: baseExec({
-        "pgrep -x Google Chrome": ok("1234\n"),
-      }),
-      allowNonMac: true,
-    });
-    // On Linux, step 4 is skipped — force the running-browser path by stubbing platform checks
-    // via a failure string we also assert for non-darwin separately. When not darwin, this test
-    // still covers dirty/marker paths; assert either running-browser or platform refusal.
-    if (process.platform === "darwin") {
-      expect(result.failures.some((f) => /already running/i.test(f))).toBe(true);
-    } else {
-      expect(result.ok).toBe(false);
-    }
-  });
-
-  it("records gate failure for kind=benchmark", async () => {
-    const root = makeRoot({
-      gitSha: HEAD,
-      gitDirty: false,
-      branch: "main",
-      flags: ["BENCH_INCLUDE_DRAFTS"],
-      builtAt: new Date().toISOString(),
-      outDir: "dist-bench",
-    });
-    roots.push(root);
-    const result = await runPreflight({
-      kind: "benchmark",
-      browsers: ["chrome"],
-      root,
-      exec: baseExec({
-        "sysctl -n vm.loadavg": ok("{ 5.00 4.00 3.00 }"),
-      }),
-      allowNonMac: true,
-    });
-    expect(result.ok).toBe(false);
-    expect(result.gate.status).toBe("failed");
-    expect(result.failures.some((f) => /idle gate/i.test(f))).toBe(true);
-  });
-
-  it("fails on chromedriver / Chrome major mismatch", async () => {
-    const root = makeRoot({
-      gitSha: HEAD,
-      gitDirty: false,
-      branch: "main",
-      flags: ["BENCH_INCLUDE_DRAFTS"],
-      builtAt: new Date().toISOString(),
-      outDir: "dist-bench",
-    });
-    roots.push(root);
-    const result = await runPreflight({
-      kind: "smoke",
-      browsers: ["chrome"],
-      root,
-      exec: baseExec({
-        defaults: ok("158.0.1"),
-        chromedriver: ok("ChromeDriver 120.0.0"),
-        which: ok("/usr/local/bin/chromedriver"),
-      }),
-      allowNonMac: true,
-    });
-    // Major mismatch only checked when browserVersions are populated (darwin app present).
-    // On Linux we still get a clear refusal without crashing.
-    expect(result.ok).toBe(false);
-    expect(result.failures.length + result.warnings.length).toBeGreaterThan(0);
+    expect(result.warnings.some((w) => /allow-non-mac/i.test(w))).toBe(true);
+    expect(result.failures.some((f) => /not darwin/i.test(f))).toBe(false);
   });
 });

@@ -2,21 +2,21 @@
 
 ## Purpose and tiers
 
-This lab has two automation tiers. **Tier A** is Playwright smoke (`pnpm e2e*`) — page loads, the Exp 01 runner, and the automation API. It never produces publishable timings, and Playwright WebKit is never a Safari proxy. **Tier B** is this Mac bench runner (`pnpm bench:*`): headed stock Chrome, stock Firefox, and real Safari on Artem's Mac mini M4, driven through WebdriverIO, writing Zod-validatable run records into `results/local/`. Only Tier B on that machine may become published numbers.
+This lab has two automation tiers. **Tier A** is Playwright smoke (`pnpm e2e*`) — page loads, the Exp 01 runner, and the automation API. It never produces publishable timings, and Playwright WebKit is never a Safari proxy. **Tier B** is this Mac bench runner (`pnpm bench:*`): headed stock Chrome, stock Firefox, and real Safari on a real consumer Mac mini M4, driven through WebdriverIO, writing Zod-validatable run records into `results/local/`. Only Tier B on that machine may become published numbers.
 
 ## One-time setup on the Mac mini
 
 1. Stock browsers installed: Chrome, Firefox, Safari (the versions the campaign will report).
 2. Enable Safari automation once: `safaridriver --enable`.
-3. Install `chromedriver` whose **major** matches stock Chrome into `~/.cache/pretext-lab/drivers/chromedriver` (or pass `--chromedriver`). Preflight never auto-downloads.
-4. Install `geckodriver` on `PATH` (or pass `--geckodriver`). Preflight never auto-downloads.
-5. Fresh git checkout of the branch. Do **not** use a working tree where `scripts/` is git-excluded or otherwise incomplete — the runner lives under `scripts/bench/`.
-6. `pnpm install`, Node from `.nvmrc`.
+3. Fresh git checkout of the branch. Do **not** use a working tree where `scripts/` is git-excluded or otherwise incomplete — the runner lives under `scripts/bench/`.
+4. `pnpm install`, Node from `.nvmrc`.
+5. `pnpm bench:drivers` — installs chromedriver (matching stock Chrome) and geckodriver **0.37.1** into `~/.cache/pretext-lab/drivers`. Idempotent; preflight itself never downloads.
 
 ## Command sequence
 
 ```bash
 pnpm bench:build
+pnpm bench:drivers
 pnpm bench:preflight -- --kind benchmark --browsers chrome,firefox,safari
 pnpm bench:run -- --experiment 01-single-measurement --browsers safari,chrome,firefox \
   --repeats 5 --campaign <campaign-id> --kind benchmark --seed <n>
@@ -31,7 +31,9 @@ pnpm results:log
 
 ## Idle windows
 
-Preflight and each slot re-check an idle gate: load average, AC power, other-process CPU, thermal nominal, and HID idle time (default ≥ 120 s). Ask Artem for a quiet window; leave the machine alone; keep it plugged in. Do not open DevTools, do not start other browsers, do not touch the keyboard or mouse during a campaign. `caffeinate -dimsu -w <pid>` is spawned so sleep cannot outlive the runner.
+Preflight and each slot re-check an idle gate: load average, AC power, other-process CPU, thermal nominal, and HID idle time (default ≥ 120 s). Ask the machine owner for a quiet window; leave the machine alone; keep it plugged in. Do not open DevTools, do not start other browsers, do not touch the keyboard or mouse during a campaign. `caffeinate -dimsu -w <pid>` is spawned so sleep cannot outlive the runner.
+
+DevTools safety relies on runner-launched sessions only: preflight refuses when a target browser is already running, and the runner never passes DevTools-open flags.
 
 ## Firefox launch notes
 
@@ -68,7 +70,3 @@ DevTools closed/open is a **heuristic** (outer−inner window deltas before and 
 - Driver binaries or Firefox profile directories
 
 Percentile policy lives in `src/lib/results/policy.ts`: p95 only at n≥100, p99 only at n≥500, truncated cells get p50 only. Do not duplicate those constants.
-
-## Report to Artem (Russian)
-
-After a campaign, report briefly in Russian: campaign id, seed, which browsers finished, PASS/FAIL per run with the acceptance reasons, canary drift, any leftover processes or profile dirs, and the next suggested step (`results:check` / human review). Do not paste full raw JSON into chat or into Linear unless asked.

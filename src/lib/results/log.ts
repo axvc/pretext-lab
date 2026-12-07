@@ -12,7 +12,7 @@ export type LogEntry = {
   next?: string;
 };
 
-/** `2026-12-14 02:15 MSK`. The log is read by Artem, so it uses his zone. */
+/** `2026-12-14 02:15 MSK`. Experiment log timestamps use Europe/Moscow (MSK). */
 export function formatMsk(at: Date): string {
   const parts = new Intl.DateTimeFormat("en-CA", {
     timeZone: "Europe/Moscow", year: "numeric", month: "2-digit", day: "2-digit",

@@ -42,7 +42,7 @@ pnpm e2e:local           # Playwright smoke suite, builds and previews the site
 
 The Playwright suite checks that pages load, the Experiment 01 runner works and the automation API behaves as documented. It does not assert timings and its numbers are not benchmark results. WebKit runs in CI only.
 
-Publishable Mac mini campaigns use the WebdriverIO bench runner — see `docs/agents/benchmarking.md`.
+Publishable Mac mini campaigns use the WebdriverIO bench runner — see `docs/agents/benchmarking.md`. On the Mac: `pnpm bench:drivers`, then `bench:build` / `bench:preflight` / `bench:run`.
 
 ## Results
 

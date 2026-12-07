@@ -369,3 +369,29 @@ Cross-condition variance for warm `5000ch DOM p50` (excluding DevTools open):
 Range: 232.75 → 239.40 = **+2.9%**. Target was ±15%. **Pass.**
 
 ---
+
+## Erratum (December 2026): sample counts and page wording
+
+The Stage 1 run loop stops starting new batches once 5000 ms of timed work has passed (`maxDurationMs`). Cells with slow calls therefore collected fewer than the configured 1000 samples. The runner did not record the sample count, so the figures below are estimates, not measurements.
+
+Method: one batch is 1000 calls, so its duration in milliseconds is numerically equal to the per-call median in microseconds. The estimated sample count is `n ≈ 5000 / p50` (p50 in µs), capped at 1000. Safari medians are rounded to whole microseconds, so its estimates are coarse. A p50 of 0 means the median is below the 1 µs rounding of the Safari numbers, so those cells were not capped. Firefox 150 numbers in Stage 1 come from a dev build (Condition 3), where the DOM median at 5000 characters is about 337 µs, which gives roughly 15 samples. Estimates are rounded to the nearest 10 above 100 samples.
+
+**Chrome 148, production, run 3**
+
+| Strategy | 10ch | 100ch | 1000ch | 5000ch |
+|----------|------|-------|--------|--------|
+| DOM | ~590 | ~380 | ~93 | ~21 |
+| Canvas | 1000 (not capped) | 1000 (not capped) | ~690 | ~140 |
+| Pretext | 1000 (not capped) | 1000 (not capped) | 1000 (not capped) | ~680 |
+
+**Safari, production, run 4**
+
+| Strategy | 10ch | 100ch | 1000ch | 5000ch |
+|----------|------|-------|--------|--------|
+| DOM | ~150 | ~140 | ~110 | ~57 |
+| Canvas | 1000 (not capped) | 1000 (not capped) | ~830 | ~170 |
+| Pretext | 1000 (not capped) | 1000 (not capped) | 1000 (not capped) | ~560 |
+
+Consequences: the DOM cells, Canvas at 1000 and 5000 characters, and Pretext at 5000 characters were time-limited in these runs. For those cells `p95` and `p99` are computed from far fewer than 1000 samples and sit close to the largest sample. The p50 values are unchanged.
+
+The Experiment 01 page text was corrected in the same period: warmup is 500 calls, a timed sample is a batch mean, Canvas measures words in setup and not in the timed call, and the Canvas line height is a fixed 24px. No numbers in this file were changed.

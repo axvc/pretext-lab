@@ -1,5 +1,6 @@
 import { defineCollection, z } from "astro:content";
 import { glob } from "astro/loaders";
+import { RunRecordSchema } from "./lib/results/schema";
 
 const experiments = defineCollection({
   loader: glob({
@@ -18,4 +19,10 @@ const experiments = defineCollection({
   }),
 });
 
-export const collections = { experiments };
+// Committed run records. An invalid file under results/runs/ fails `astro build` and `astro check`.
+const runs = defineCollection({
+  loader: glob({ pattern: "**/*.json", base: "./results/runs" }),
+  schema: RunRecordSchema,
+});
+
+export const collections = { experiments, runs };

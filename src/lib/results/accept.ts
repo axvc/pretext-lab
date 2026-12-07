@@ -1,0 +1,51 @@
+import { CANARY_MAX_DRIFT_PCT, canaryDriftPct, reportable } from "./policy";
+import type { RunRecord } from "./schema";
+
+export type Acceptance = { ok: boolean; reasons: string[]; warnings: string[] };
+
+/**
+ * Acceptance checks for one run (design §3.5, items 1 to 5 and 7). The campaign-level
+ * CV check (item 6) lives in compare.ts. Smoke and exploratory runs are never accepted.
+ */
+export function evaluateAcceptance(record: RunRecord): Acceptance {
+  const reasons: string[] = [];
+  const warnings: string[] = [];
+
+  if (record.kind !== "benchmark" && record.kind !== "calibration") {
+    reasons.push(`kind=${record.kind} is local only; only benchmark and calibration runs are accepted`);
+  }
+  if (record.build.buildMode !== "prod") reasons.push(`buildMode is ${record.build.buildMode}, not prod`);
+  if (record.build.gitDirty) reasons.push("git tree was dirty");
+  if (record.host.devtools !== "closed") reasons.push(`devtools is ${record.host.devtools}, not closed`);
+  if (record.host.idleGate.status !== "passed") reasons.push(`idle gate is ${record.host.idleGate.status}`);
+
+  if (!record.canary) {
+    reasons.push("canary is missing");
+  } else {
+    const drift = canaryDriftPct(record.canary);
+    if (drift > CANARY_MAX_DRIFT_PCT) {
+      reasons.push(`canary drift ${drift.toFixed(1)} percent exceeds ${CANARY_MAX_DRIFT_PCT}`);
+    }
+  }
+
+  for (const cell of record.page.cells) {
+    if (cell.error) reasons.push(`cell ${cell.key} failed: ${cell.error.name}: ${cell.error.message}`);
+    if (cell.truncated) {
+      warnings.push(`cell ${cell.key} was truncated at n=${cell.nSamples}; p50 only`);
+    } else if (cell.summary) {
+      const r = reportable(cell.summary, false);
+      if (!r.p95) warnings.push(`cell ${cell.key} has n=${cell.nSamples}; p95 is not reportable`);
+    }
+  }
+
+  const font = record.host.font;
+  if (!font || !font.resolved) {
+    if (record.notes.trim() === "") {
+      reasons.push("font.resolved is not true and notes do not explain it");
+    } else {
+      warnings.push("font did not resolve; accepted on the strength of the notes");
+    }
+  }
+
+  return { ok: reasons.length === 0, reasons, warnings };
+}

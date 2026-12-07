@@ -18,7 +18,12 @@
     "e2e:local": "playwright test --project=chromium --project=firefox",
     "e2e:smoke": "playwright test --project=chromium --project=firefox --project=webkit",
     "e2e:install": "playwright install --with-deps chromium firefox webkit",
-    "e2e:install:local": "playwright install --with-deps chromium firefox"
+    "e2e:install:local": "playwright install --with-deps chromium firefox",
+    "results:check": "tsx scripts/results/check.ts",
+    "results:wrap": "tsx scripts/results/wrap.ts",
+    "results:add": "tsx scripts/results/add.ts",
+    "results:log": "tsx scripts/results/log.ts",
+    "results:compare": "tsx scripts/results/compare.ts"
   },
   "devDependencies": {
     "@astrojs/check": "^0.9.12",
@@ -34,6 +39,7 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5",
+    "tsx": "^4.23.15",
     "typescript": "^6.0.3",
     "vitest": "^4.1.12"
   },

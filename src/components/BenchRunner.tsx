@@ -8,7 +8,7 @@ import {
   type RunOpts,
 } from "@/lib/bench/automation";
 import { collectPageEnv, detectBrowserName, measureTimerPrecisionMs } from "@/lib/bench/env";
-import { buildPageRunRecord } from "@/lib/bench/record";
+import { buildPageRunRecord, type PageRunRecord } from "@/lib/bench/record";
 import {
   cellKey,
   runSession,
@@ -21,6 +21,7 @@ import {
 } from "@/lib/bench/session";
 import type { StrategyName } from "@/lib/bench/strategies/types";
 import { BenchResultsSingle, type BenchCellKey } from "@/components/BenchResultsTable";
+import { RunExport } from "@/components/RunExport";
 
 type Props = {
   textLengths?: number[];
@@ -133,6 +134,9 @@ export function BenchRunner({
   const apiRef = useRef<BenchApi | null>(null);
   const autoStartedRef = useRef(false);
   const [benchStatus, setBenchStatus] = useState<"idle" | "running" | "done" | "error">("idle");
+  // Export controls are opt-in (?export=1) so the published page does not change.
+  const [exportEnabled, setExportEnabled] = useState(false);
+  const [lastRecord, setLastRecord] = useState<PageRunRecord | null>(null);
 
   function baseConfig(): SessionConfig {
     return { lengths: textLengths, strategies, containerWidthPx, warmup, iterations };
@@ -185,6 +189,7 @@ export function BenchRunner({
         config,
         cells: results,
       });
+      setLastRecord(record);
       setBenchStatus("done");
       return record;
     } catch (error) {
@@ -207,6 +212,7 @@ export function BenchRunner({
     });
     apiRef.current = api;
 
+    setExportEnabled(new URLSearchParams(window.location.search).get("export") === "1");
     const auto = parseAutoParams(window.location.search);
     if (auto && !autoStartedRef.current) {
       autoStartedRef.current = true;
@@ -445,6 +451,8 @@ export function BenchRunner({
             {running ? "Running…" : "[ Run all sizes ]"}
           </button>
         </div>
+
+        {exportEnabled && <RunExport record={lastRecord} />}
 
         {/* Results — always inside panel, for selectedLength */}
         {hasResultsFor(selectedLength) && (

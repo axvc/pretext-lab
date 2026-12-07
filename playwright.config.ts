@@ -1,16 +1,28 @@
 import { defineConfig, devices } from "@playwright/test";
 
+/** Dedicated local preview port for the e2e webServer (override with PORT). */
 const PORT = Number(process.env.PORT ?? 4398);
 const BASE_URL = process.env.BASE_URL ?? `http://localhost:${PORT}`;
+
+/** One worker: timing-sensitive pages must not run in parallel. */
+const WORKERS = 1;
+/** One retry in CI only; local runs fail fast. */
+const CI_RETRIES = 1;
+/** 2 min per test: a full __bench run in Firefox can take ~60 s. */
+const TEST_TIMEOUT_MS = 120_000;
+/** 15 s for assertions (hydration and attribute waits). */
+const EXPECT_TIMEOUT_MS = 15_000;
+/** 3 min to build the site and start the preview server. */
+const WEBSERVER_TIMEOUT_MS = 180_000;
 
 export default defineConfig({
   testDir: "./e2e",
   // Timing-sensitive pages: one worker, one page at a time.
   fullyParallel: false,
-  workers: 1,
-  retries: process.env.CI ? 1 : 0,
-  timeout: 120_000,
-  expect: { timeout: 15_000 },
+  workers: WORKERS,
+  retries: process.env.CI ? CI_RETRIES : 0,
+  timeout: TEST_TIMEOUT_MS,
+  expect: { timeout: EXPECT_TIMEOUT_MS },
   forbidOnly: !!process.env.CI,
   reporter: [["list"], ["json", { outputFile: "results/local/playwright-report.json" }]],
   use: { baseURL: BASE_URL, trace: "retain-on-failure" },
@@ -28,6 +40,6 @@ export default defineConfig({
         command: `pnpm build && pnpm preview --port ${PORT}`,
         url: `http://localhost:${PORT}`,
         reuseExistingServer: !process.env.CI,
-        timeout: 180_000,
+        timeout: WEBSERVER_TIMEOUT_MS,
       },
 });

@@ -92,10 +92,13 @@ test("?auto=1 runs the configured cells in the given order and resolves whenDone
   await expect(page.getByTestId("bench")).toHaveAttribute("data-bench-status", "done");
 });
 
+/** 1.5 s grace: without ?auto=1 the runner must stay idle. */
+const NO_AUTO_RUN_WAIT_MS = 1500;
+
 test("without ?auto=1 nothing runs by itself", async ({ page }) => {
   await page.goto(PATH);
   await waitForBenchApi(page);
-  await page.waitForTimeout(1500);
+  await page.waitForTimeout(NO_AUTO_RUN_WAIT_MS);
   expect(await page.evaluate(() => window.__bench!.status)).toBe("idle");
 });
 

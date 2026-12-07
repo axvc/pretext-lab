@@ -33,11 +33,20 @@ test("production build hides the probe and follows the draft status of Exp 02", 
 
   // Expected status comes from frontmatter, so publishing Exp 02 later does not break this test.
   const mdx = readFileSync("src/content/experiments/02-bulk/index.mdx", "utf8");
-  const status = /^status:\s*(\w+)/m.exec(mdx)?.[1];
+  // ^        start of a line (with /m), so we hit the YAML frontmatter field, not body text
+  // status:  literal key
+  // \s*      optional spaces after the colon
+  // (\w+)    capture the value (draft, published, ...)
+  // /m       multiline so ^ matches each line; first match is the frontmatter field
+  const FRONTMATTER_STATUS_RE = /^status:\s*(\w+)/m;
+  const status = FRONTMATTER_STATUS_RE.exec(mdx)?.[1];
   expect(status).toBeDefined();
   const response = await request.get("/experiments/02-bulk");
   expect(response.status()).toBe(status === "draft" ? 404 : 200);
 });
+
+/** 90 s: UI run of three strategies at length 10 can be slow in Firefox. */
+const UI_RUN_DONE_TIMEOUT_MS = 90_000;
 
 test("Exp 01 UI produces finite numbers for dom, canvas and pretext (10 chars)", async ({ page }) => {
   const errors = collectConsoleErrors(page);
@@ -45,7 +54,9 @@ test("Exp 01 UI produces finite numbers for dom, canvas and pretext (10 chars)",
   await waitForBenchApi(page);
   await page.getByRole("button", { name: "10", exact: true }).click();
   await page.getByRole("button", { name: "[ Run benchmark ]" }).click();
-  await expect(page.getByTestId("bench")).toHaveAttribute("data-bench-status", "done", { timeout: 90_000 });
+  await expect(page.getByTestId("bench")).toHaveAttribute("data-bench-status", "done", {
+    timeout: UI_RUN_DONE_TIMEOUT_MS,
+  });
 
   for (const strategy of ["dom", "canvas", "pretext"]) {
     const row = page.getByTestId(`cell-${strategy}-10`);

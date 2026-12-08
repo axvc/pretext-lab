@@ -138,6 +138,27 @@ describe("runBench (spec form)", () => {
     );
     expect(order).toEqual(["measure", "after", "measure", "after", "measure", "after"]);
   });
+
+  it("yieldBetweenSamples does not change per-sample timings", async () => {
+    let clock = 0;
+    const result = await runBench(
+      {
+        measure: () => {
+          clock += 10;
+        },
+      },
+      {
+        warmup: 0,
+        iterations: 4,
+        batchSize: 1,
+        maxDurationMs: 5000,
+        sampleCostMs: 1,
+        yieldBetweenSamples: true,
+        now: () => clock,
+      },
+    );
+    expect(result.timings).toEqual([10, 10, 10, 10]);
+  });
 });
 
 describe("runBench (batched timing)", () => {

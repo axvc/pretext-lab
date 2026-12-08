@@ -36,7 +36,14 @@ export async function runBench(
   const maxDurationMs = opts.maxDurationMs ?? BENCH_DEFAULTS.maxDurationMs;
   const allowTruncation = opts.allowTruncation !== false;
   const now = opts.now ?? (() => performance.now());
+  const yieldBetweenSamples = opts.yieldBetweenSamples === true;
   const { onProgress, onBudget } = opts;
+
+  const yieldMacrotask = async (): Promise<void> => {
+    if (!yieldBetweenSamples) return;
+    // setTimeout(0), not queueMicrotask: WebDriver / BiDi need a macrotask gap.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  };
 
   let setupMs: number | null = null;
   let truncated = false;
@@ -64,6 +71,7 @@ export async function runBench(
       const elapsed = now() - w0;
       // afterSample is outside the wall sample (e.g. bulk re-layout width restore).
       await spec.afterSample?.();
+      await yieldMacrotask();
       if (n === batchSize) measuredBatchWallMs.push(elapsed);
       warmed += n;
       if (onProgress) {
@@ -85,6 +93,7 @@ export async function runBench(
         }
         measuredBatchWallMs.push(now() - w0);
         await spec.afterSample?.();
+        await yieldMacrotask();
       }
     }
 
@@ -117,6 +126,7 @@ export async function runBench(
     let lastProgress = -Infinity;
 
     for (let i = 0; i < iterations; i++) {
+      // Wall clock includes afterSample from prior iterations (restore counts).
       if (now() - start > maxDurationMs) {
         truncated = true;
         break;
@@ -128,6 +138,7 @@ export async function runBench(
       timings.push((now() - t0) / batchSize);
       // Restore / cleanup after the sample timer stops.
       await spec.afterSample?.();
+      await yieldMacrotask();
       const tNow = now();
       if (onProgress && tNow - lastProgress > 100) {
         lastProgress = tNow;

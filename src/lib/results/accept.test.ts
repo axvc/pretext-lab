@@ -37,6 +37,19 @@ describe("evaluateAcceptance", () => {
     expect(result.warnings.join("\n")).toContain("pretext-100 has n=30");
   });
 
+  it("warns, but does not fail, on DidNotConverge (AXV-758)", () => {
+    const page = pageRecord([cell("dom", 100, 0.2, 1)]);
+    page.cells[0]!.summary = null;
+    page.cells[0]!.samples = [];
+    page.cells[0]!.nSamples = 0;
+    page.cells[0]!.error = { name: "DidNotConverge", message: "did not converge within 30 s" };
+    (page.cells[0] as { didNotConverge?: boolean }).didNotConverge = true;
+    const result = evaluateAcceptance(runRecord({ page }));
+    expect(result.ok).toBe(true);
+    expect(result.reasons.join("\n")).not.toContain("failed");
+    expect(result.warnings.join("\n")).toContain("did not converge within 30 s");
+  });
+
   it("hard-fails kind=benchmark when font.resolved is not true, even with notes", () => {
     const record = runRecord();
     record.host.font = { requested: "Inter", resolved: false };

@@ -1,7 +1,7 @@
 import { PERCENTILE_POLICY } from "../results/policy";
 
 /**
- * Bulk sampling policy (AXV-522 / AXV-526).
+ * Bulk sampling policy (AXV-522 / AXV-526 / AXV-758).
  *
  * One timed sample is one pass over N paragraphs (batchSize: 1). Depth is a
  * function of estimated pass cost and the cell budget, not of N alone:
@@ -13,6 +13,10 @@ import { PERCENTILE_POLICY } from "../results/policy";
  * The Exp 01 default maxDurationMs (5 s) truncates large-N cells; bulk raises
  * the budget from N and the estimated pass cost, then still applies AXV-757
  * warn / refuse via assessCellBudget.
+ *
+ * AXV-523 / AXV-758: a bulk cell must finish inside BULK_NON_CONVERGENCE_MS or
+ * record that it did not converge. resolveBulkDurationBudget never returns more
+ * than that ceiling (overrides may only lower it).
  */
 
 export const BULK_BATCH_SIZE = 1 as const;
@@ -22,6 +26,15 @@ export const BULK_DEEP_TARGET_N = PERCENTILE_POLICY.p99MinN;
 
 /** Target n that earns p95 under PERCENTILE_POLICY. */
 export const BULK_SHALLOW_TARGET_N = PERCENTILE_POLICY.p95MinN;
+
+/**
+ * Hard cell wall-clock ceiling (AXV-523 DoD / AXV-758). A cell that cannot
+ * finish its timed sampling loop inside this window stops and records
+ * `didNotConverge`. The clock is runBench's wall clock: afterSample restore
+ * is outside each sample timer but still advances this clock, so restore time
+ * counts toward the stop.
+ */
+export const BULK_NON_CONVERGENCE_MS = 30_000;
 
 /** Soft ceiling: prefer deep only when deep work finishes within this window. */
 export const BULK_DEEP_COMFORT_MS = 60_000;
@@ -34,6 +47,11 @@ export const BULK_BUDGET_FLOOR_MS = 5_000;
 
 /** Per-paragraph soft contribution to the budget floor (ms). */
 export const BULK_BUDGET_PER_PARAGRAPH_MS = 50;
+
+/** Explicit cell error name when a cell records non-convergence with no summary. */
+export const BULK_DID_NOT_CONVERGE_ERROR = "DidNotConverge" as const;
+
+export const BULK_DID_NOT_CONVERGE_MESSAGE = `did not converge within ${BULK_NON_CONVERGENCE_MS / 1000} s`;
 
 export type BulkSamplingTier = "deep" | "shallow" | "capped" | "unknown";
 
@@ -92,14 +110,16 @@ export type ResolveBulkBudgetInput = {
 
 /**
  * Raise the timed-loop budget for bulk so large N is not clipped by the 5 s
- * Exp 01 default. Still returns a finite budget that AXV-757 can assess.
+ * Exp 01 default, then clamp to BULK_NON_CONVERGENCE_MS (AXV-758). Overrides
+ * may lower the budget for smoke; they cannot raise it past the 30 s stop.
+ * Still returns a finite budget that AXV-757 can assess.
  */
 export function resolveBulkDurationBudget(input: ResolveBulkBudgetInput): number {
   if (input.overrideMs !== undefined) {
     if (!Number.isFinite(input.overrideMs) || input.overrideMs <= 0) {
       throw new Error(`resolveBulkDurationBudget: overrideMs must be positive, got ${input.overrideMs}`);
     }
-    return input.overrideMs;
+    return Math.min(input.overrideMs, BULK_NON_CONVERGENCE_MS);
   }
 
   // Soft N floor, capped so paragraph count alone cannot demand multi-minute budgets.
@@ -109,18 +129,21 @@ export function resolveBulkDurationBudget(input: ResolveBulkBudgetInput): number
   );
 
   const pass = input.estimatedPassMs;
+  let raised: number;
   if (pass === null || pass === undefined || !Number.isFinite(pass) || pass <= 0) {
     // Unknown cost: room for a deep attempt at a conservative 20 ms/pass guess.
-    return Math.max(nFloor, Math.ceil(BULK_DEEP_TARGET_N * 20 * BULK_BUDGET_SAFETY));
-  }
+    raised = Math.max(nFloor, Math.ceil(BULK_DEEP_TARGET_N * 20 * BULK_BUDGET_SAFETY));
+  } else {
+    const deepNeed = Math.ceil(BULK_DEEP_TARGET_N * pass * BULK_BUDGET_SAFETY);
+    const shallowNeed = Math.ceil(BULK_SHALLOW_TARGET_N * pass * BULK_BUDGET_SAFETY);
 
-  const deepNeed = Math.ceil(BULK_DEEP_TARGET_N * pass * BULK_BUDGET_SAFETY);
-  const shallowNeed = Math.ceil(BULK_SHALLOW_TARGET_N * pass * BULK_BUDGET_SAFETY);
-
-  if (deepNeed <= BULK_DEEP_COMFORT_MS) {
-    return Math.max(nFloor, deepNeed);
+    if (deepNeed <= BULK_DEEP_COMFORT_MS) {
+      raised = Math.max(nFloor, deepNeed);
+    } else {
+      raised = Math.max(nFloor, shallowNeed);
+    }
   }
-  return Math.max(nFloor, shallowNeed);
+  return Math.min(raised, BULK_NON_CONVERGENCE_MS);
 }
 
 /**

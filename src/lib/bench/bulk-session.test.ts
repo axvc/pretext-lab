@@ -1,7 +1,12 @@
 import { describe, expect, it } from "vitest";
 import { parsePageRunRecord } from "../results/schema";
 import { pageRecord } from "../results/testing";
-import { BULK_DEEP_TARGET_N } from "./bulk-sampling";
+import {
+  BULK_BATCH_SIZE,
+  BULK_DEEP_TARGET_N,
+  BULK_DID_NOT_CONVERGE_ERROR,
+  BULK_DID_NOT_CONVERGE_MESSAGE,
+} from "./bulk-sampling";
 import {
   buildBulkPageRunRecord,
   bulkCellKey,
@@ -11,7 +16,6 @@ import {
   samplingTierLabel,
   type BulkCellResult,
 } from "./bulk-session";
-import { BULK_BATCH_SIZE } from "./bulk-sampling";
 import type { BulkStrategy, BulkStrategyName } from "./strategies/bulk-types";
 import { BULK_STRATEGY_NAMES } from "./strategies/bulk-types";
 import { heapsVocabularySize, BULK_FIXTURE_DEFAULTS, bulkFixture } from "./text-fixtures";
@@ -99,7 +103,7 @@ describe("runBulkSession", () => {
         strategies: ["canvas"],
         warmup: 2,
         // iterations omitted on purpose
-        maxDurationMs: 60_000,
+        maxDurationMs: 60_000, // clamped to 30 s; cheap pass still fits deep
         sampleCostMsByKey: { "canvas-first-render-n10": 2 },
       },
       {},
@@ -107,8 +111,158 @@ describe("runBulkSession", () => {
     );
     expect(results).toHaveLength(1);
     expect(results[0]!.error).toBeNull();
+    expect(results[0]!.didNotConverge).toBe(false);
     expect(results[0]!.nSamples).toBe(BULK_DEEP_TARGET_N);
     expect(results[0]!.samplingTier).toBe("deep");
+  });
+
+  it("stops at 30 s and records didNotConverge (AXV-758)", async () => {
+    let clock = 0;
+    const strategies = {
+      ...fakeMap,
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 1,
+          measureAll: () => {
+            clock += 12_000;
+            return texts.map(() => 1);
+          },
+        }),
+      },
+    };
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [10],
+        scenarios: ["first-render"],
+        strategies: ["canvas"],
+        warmup: 0,
+        iterations: 10,
+        // Omit override so the cell uses the 30 s convergence ceiling.
+        sampleCostMsByKey: { "canvas-first-render-n10": 12_000 },
+      },
+      {},
+      { ...deps, strategies, now: () => clock },
+    );
+    expect(results).toHaveLength(1);
+    const cell = results[0]!;
+    expect(cell.didNotConverge).toBe(true);
+    expect(cell.truncated).toBe(true);
+    expect(cell.error).toBeNull();
+    expect(cell.nSamples).toBeGreaterThan(0);
+    expect(cell.nSamples).toBeLessThan(10);
+    expect(cell.summary).not.toBeNull();
+    const record = buildBulkPageRunRecord({
+      experiment: "02-bulk-harness",
+      startedAt: new Date("2026-12-08T00:00:00Z"),
+      finishedAt: new Date("2026-12-08T00:01:00Z"),
+      env,
+      config: {
+        paragraphCounts: [10],
+        scenarios: ["first-render"],
+        strategies: ["canvas"],
+      },
+      cells: results,
+    });
+    expect(record.cells[0]!.didNotConverge).toBe(true);
+    // Non-convergence keeps the truncated percentile policy: p50 only.
+    expect(record.cells[0]!.summary).not.toHaveProperty("p95");
+    expect(record.cells[0]!.summary).not.toHaveProperty("p99");
+    expect(parsePageRunRecord(record).ok).toBe(true);
+  });
+
+  it("records DidNotConverge when one pass already exceeds 30 s", async () => {
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [10_000],
+        scenarios: ["first-render"],
+        strategies: ["canvas"],
+        warmup: 0,
+        iterations: 10,
+        sampleCostMsByKey: { "canvas-first-render-n10000": 33_799 },
+      },
+      {},
+      deps,
+    );
+    expect(results).toHaveLength(1);
+    const cell = results[0]!;
+    expect(cell.didNotConverge).toBe(true);
+    expect(cell.nSamples).toBe(0);
+    expect(cell.summary).toBeNull();
+    expect(cell.error).toEqual({
+      name: BULK_DID_NOT_CONVERGE_ERROR,
+      message: BULK_DID_NOT_CONVERGE_MESSAGE,
+    });
+  });
+
+  it("counts afterSample restore toward the 30 s stop", async () => {
+    let clock = 0;
+    const strategies = {
+      ...fakeMap,
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => {
+            // Timed sample and afterSample restore each advance the wall clock.
+            clock += 10_000;
+            return texts.map(() => 1);
+          },
+        }),
+      },
+    };
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [3],
+        scenarios: ["re-layout"],
+        strategies: ["canvas"],
+        warmup: 0,
+        iterations: 10,
+        sampleCostMsByKey: { "canvas-re-layout-n3": 10_000 },
+      },
+      {},
+      { ...deps, strategies, now: () => clock },
+    );
+    const cell = results[0]!;
+    // Per iteration: 10 s measure + 10 s restore. Second sample starts at 20 s,
+    // finishes at 40 s; third is refused. afterSample is what pushes past 30 s.
+    expect(cell.didNotConverge).toBe(true);
+    expect(cell.nSamples).toBe(2);
+  });
+
+  it("short-budget smoke truncation is not didNotConverge", async () => {
+    let clock = 0;
+    const strategies = {
+      ...fakeMap,
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => {
+            clock += 20;
+            return texts.map(() => 1);
+          },
+        }),
+      },
+    };
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [10],
+        scenarios: ["first-render"],
+        strategies: ["canvas"],
+        warmup: 0,
+        iterations: 100,
+        maxDurationMs: 50,
+        sampleCostMsByKey: { "canvas-first-render-n10": 20 },
+      },
+      {},
+      { ...deps, strategies, now: () => clock },
+    );
+    const cell = results[0]!;
+    expect(cell.truncated).toBe(true);
+    expect(cell.didNotConverge).toBe(false);
+    expect(cell.nSamples).toBeGreaterThan(0);
+    expect(cell.nSamples).toBeLessThan(100);
   });
 
   it("re-layout timed ops are exactly one 600→480 change (restore outside timer)", async () => {
@@ -377,6 +531,7 @@ describe("buildBulkPageRunRecord", () => {
         samples: [1, 2, 3],
         nSamples: 3,
         truncated: false,
+        didNotConverge: false,
         summary: {
           p50: 2,
           p95: 3,

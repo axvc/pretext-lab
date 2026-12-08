@@ -7,6 +7,9 @@ import {
 import {
   BULK_BATCH_SIZE,
   BULK_DEEP_TARGET_N,
+  BULK_DID_NOT_CONVERGE_ERROR,
+  BULK_DID_NOT_CONVERGE_MESSAGE,
+  BULK_NON_CONVERGENCE_MS,
   BULK_SHALLOW_TARGET_N,
   planBulkSampling,
   resolveBulkDurationBudget,
@@ -125,6 +128,11 @@ export type BulkCellResult = {
   samples: number[];
   nSamples: number;
   truncated: boolean;
+  /**
+   * True when the cell stopped under the AXV-758 30 s rule without finishing
+   * its target n. Distinct from ordinary short-budget truncation (smoke).
+   */
+  didNotConverge: boolean;
   summary: BenchSummary | null;
   /** Wall time of all timed samples (ms), sum of per-pass timings. */
   totalTimedMs: number | null;
@@ -262,25 +270,42 @@ function defaultConfig(partial: BulkSessionConfig): Required<
 /**
  * Estimate one measureAll pass for budgeting (full-batch wall with batchSize 1).
  * `after` runs outside each timed wall sample (re-layout width restore).
+ * When a single pass already meets `abortIfPassExceedsMs`, stop further warmup
+ * so a hopeless N=10000 cell does not burn minutes before recording non-convergence.
  */
 async function estimatePassMs(
   measure: () => void,
-  opts: { warmup: number; explicit?: number; now: () => number; after?: () => void },
+  opts: {
+    warmup: number;
+    explicit?: number;
+    now: () => number;
+    after?: () => void;
+    abortIfPassExceedsMs?: number;
+  },
 ): Promise<number | null> {
   if (opts.explicit !== undefined) return opts.explicit;
   const walls: number[] = [];
   const warm = Math.max(1, opts.warmup);
+  const abortAt = opts.abortIfPassExceedsMs;
   for (let i = 0; i < warm; i++) {
     const t0 = opts.now();
     measure();
-    walls.push(opts.now() - t0);
+    const elapsed = opts.now() - t0;
+    walls.push(elapsed);
     opts.after?.();
+    if (abortAt !== undefined && elapsed >= abortAt) {
+      return elapsed;
+    }
   }
   // One dedicated full pass for the estimate (matches runBench full-batch probe).
   const t0 = opts.now();
   measure();
-  walls.push(opts.now() - t0);
+  const elapsed = opts.now() - t0;
+  walls.push(elapsed);
   opts.after?.();
+  if (abortAt !== undefined && elapsed >= abortAt) {
+    return elapsed;
+  }
   const positive = walls.filter((w) => Number.isFinite(w) && w > 0);
   if (positive.length === 0) return null;
   const sorted = [...positive].sort((a, b) => a - b);
@@ -288,6 +313,55 @@ async function estimatePassMs(
   return sorted.length % 2 === 1
     ? sorted[mid]!
     : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+function didNotConvergeResult(input: {
+  key: BulkCellKey;
+  strategy: BulkStrategyName;
+  scenario: BulkScenario;
+  paragraphCount: number;
+  prepareMs: number | null;
+  cacheState: BulkCacheState;
+  budget?: CellBudgetAssessment;
+  samplingTier?: string;
+  samples?: number[];
+  summary?: BenchSummary | null;
+  truncated?: boolean;
+}): BulkCellResult {
+  const samples = input.samples ?? [];
+  const truncated = input.truncated ?? true;
+  const summary =
+    input.summary === undefined
+      ? samples.length > 0
+        ? summarize(samples)
+        : null
+      : input.summary;
+  const totalTimedMs = samples.length > 0 ? samples.reduce((acc, x) => acc + x, 0) : null;
+  return {
+    key: input.key,
+    strategy: input.strategy,
+    scenario: input.scenario,
+    paragraphCount: input.paragraphCount,
+    prepareMs: input.prepareMs,
+    setupMs: input.prepareMs,
+    layoutMs: summary?.p50 ?? null,
+    batchSize: BULK_BATCH_SIZE,
+    samples,
+    nSamples: samples.length,
+    truncated,
+    didNotConverge: true,
+    summary,
+    totalTimedMs,
+    perParagraphMs: summary ? summary.p50 / input.paragraphCount : null,
+    drift: summary ? cellDrift(summary) : null,
+    cacheState: input.cacheState,
+    error:
+      summary === null
+        ? { name: BULK_DID_NOT_CONVERGE_ERROR, message: BULK_DID_NOT_CONVERGE_MESSAGE }
+        : null,
+    budget: input.budget,
+    samplingTier: input.samplingTier,
+  };
 }
 
 type TimedPass = {
@@ -379,6 +453,7 @@ export async function estimateBulkSessionBudgets(
             warmup: cfg.warmup!,
             now,
             after: pass.afterSample,
+            abortIfPassExceedsMs: BULK_NON_CONVERGENCE_MS,
           });
           const plan = planBulkSampling({
             paragraphCount,
@@ -465,6 +540,7 @@ async function runOneBulkCell(
       explicit: config.sampleCostMsByKey?.[key],
       now,
       after: pass.afterSample,
+      abortIfPassExceedsMs: BULK_NON_CONVERGENCE_MS,
     });
 
     const plan = planBulkSampling({
@@ -495,6 +571,26 @@ async function runOneBulkCell(
       );
     }
 
+    // One pass already exceeds the 30 s stop: do not start a timed sample that
+    // would block the driver for longer than the convergence window.
+    if (estimatedPassMs !== null && estimatedPassMs >= BULK_NON_CONVERGENCE_MS) {
+      const result = didNotConvergeResult({
+        key,
+        strategy: strategyName,
+        scenario,
+        paragraphCount,
+        prepareMs,
+        cacheState,
+        budget,
+        samplingTier: tierLabel,
+      });
+      hooks.onCellState?.(key, {
+        kind: "error",
+        message: BULK_DID_NOT_CONVERGE_MESSAGE,
+      });
+      return result;
+    }
+
     hooks.onCellState?.(key, { kind: "running", phase: "iter" });
 
     const { timings, truncated, budget: loopBudget } = await runBench(
@@ -512,6 +608,8 @@ async function runOneBulkCell(
         sampleCostMs: estimatedPassMs ?? undefined,
         cellKey: key,
         now,
+        // Macrotask yield so a 30 s stop can resolve before WebDriver times out.
+        yieldBetweenSamples: true,
         onProgress: (current, total, phase) => {
           hooks.onCellState?.(key, {
             kind: "running",
@@ -521,6 +619,52 @@ async function runOneBulkCell(
         },
       },
     );
+
+    // Hitting the 30 s ceiling without finishing target n is non-convergence,
+    // not ordinary short-budget smoke truncation.
+    const didNotConverge =
+      truncated && maxDurationMs >= BULK_NON_CONVERGENCE_MS;
+
+    if (didNotConverge && timings.length === 0) {
+      const result = didNotConvergeResult({
+        key,
+        strategy: strategyName,
+        scenario,
+        paragraphCount,
+        prepareMs,
+        cacheState,
+        budget: loopBudget ?? budget,
+        samplingTier: tierLabel,
+      });
+      hooks.onCellState?.(key, {
+        kind: "error",
+        message: BULK_DID_NOT_CONVERGE_MESSAGE,
+      });
+      return result;
+    }
+
+    if (didNotConverge) {
+      const result = didNotConvergeResult({
+        key,
+        strategy: strategyName,
+        scenario,
+        paragraphCount,
+        prepareMs,
+        cacheState,
+        budget: loopBudget ?? budget,
+        samplingTier: tierLabel,
+        samples: timings,
+        truncated: true,
+      });
+      hooks.onCellState?.(key, {
+        kind: "done",
+        summary: result.summary!,
+        prepareMs,
+        nSamples: timings.length,
+        truncated: true,
+      });
+      return result;
+    }
 
     const summary = summarize(timings);
     const totalTimedMs = timings.reduce((acc, x) => acc + x, 0);
@@ -539,6 +683,7 @@ async function runOneBulkCell(
       samples: timings,
       nSamples: timings.length,
       truncated,
+      didNotConverge: false,
       summary,
       totalTimedMs,
       perParagraphMs,
@@ -570,6 +715,7 @@ async function runOneBulkCell(
       samples: [],
       nSamples: 0,
       truncated: false,
+      didNotConverge: false,
       summary: null,
       totalTimedMs: null,
       perParagraphMs: null,
@@ -695,6 +841,8 @@ export type BulkPageRunRecord = {
     samples: number[];
     nSamples: number;
     truncated: boolean;
+    /** AXV-758: stopped under the 30 s rule without finishing target n. */
+    didNotConverge: boolean;
     summary: BenchSummary | null;
     totalTimedMs: number | null;
     perParagraphMs: number | null;
@@ -741,12 +889,11 @@ export function buildBulkPageRunRecord(input: {
       // Config stores the policy target (or override). Per-cell nSamples is the earned n.
       iterations: cfg.iterations ?? BULK_DEEP_TARGET_N,
       batchSize: BULK_BATCH_SIZE,
-      maxDurationMs:
-        cfg.maxDurationMs ??
-        resolveBulkDurationBudget({
-          paragraphCount: Math.max(1, ...cfg.paragraphCounts),
-          estimatedPassMs: null,
-        }),
+      maxDurationMs: resolveBulkDurationBudget({
+        paragraphCount: Math.max(1, ...cfg.paragraphCounts),
+        estimatedPassMs: null,
+        overrideMs: cfg.maxDurationMs,
+      }),
       cooldownMs: cfg.cooldownMs!,
       lengths: [],
       paragraphCounts: [...cfg.paragraphCounts],
@@ -785,7 +932,10 @@ export function buildBulkPageRunRecord(input: {
       samples: cell.samples,
       nSamples: cell.nSamples,
       truncated: cell.truncated,
-      summary: cell.summary ? policySummary(cell.summary, cell.truncated) : null,
+      didNotConverge: cell.didNotConverge,
+      summary: cell.summary
+        ? policySummary(cell.summary, cell.truncated || cell.didNotConverge)
+        : null,
       totalTimedMs: cell.totalTimedMs,
       perParagraphMs: cell.perParagraphMs,
       drift: cell.drift,

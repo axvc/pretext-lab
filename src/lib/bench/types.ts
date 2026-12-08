@@ -34,6 +34,12 @@ export type BenchOpts = {
   cellKey?: string;
   /** Injectable clock for coarse-timer tests. Defaults to performance.now. */
   now?: () => number;
+  /**
+   * After each sample (outside the sample timer), wait one macrotask so the
+   * host event loop can run (WebDriver polling, UI). Bulk sets this so a 30 s
+   * stop can resolve the page script before the driver times out.
+   */
+  yieldBetweenSamples?: boolean;
 };
 
 export type BenchSpec = {

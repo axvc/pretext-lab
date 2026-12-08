@@ -8,9 +8,11 @@ import {
   type RunOpts,
 } from "@/lib/bench/automation";
 import { collectPageEnv, detectBrowserName, measureTimerPrecisionMs } from "@/lib/bench/env";
+import { probeDomCanvasParity } from "@/lib/bench/font";
 import { buildPageRunRecord, type PageRunRecord } from "@/lib/bench/record";
 import {
   cellKey,
+  errorMessage,
   runSession,
   runStrategyCells,
   strategyMap,
@@ -137,6 +139,7 @@ export function BenchRunner({
   // Export controls are opt-in (?export=1) so the published page does not change.
   const [exportEnabled, setExportEnabled] = useState(false);
   const [lastRecord, setLastRecord] = useState<PageRunRecord | null>(null);
+  const [fontGateError, setFontGateError] = useState<string | null>(null);
 
   function baseConfig(): SessionConfig {
     return { lengths: textLengths, strategies, containerWidthPx, warmup, iterations };
@@ -171,6 +174,7 @@ export function BenchRunner({
     setPreWarmState("idle");
     setCells(createInitialCells(strategies, textLengths));
     const startedAt = new Date();
+    setFontGateError(null);
     try {
       const results = await runSession(config, {
         onCellState: applyCellState,
@@ -194,6 +198,7 @@ export function BenchRunner({
       return record;
     } catch (error) {
       setBenchStatus("error");
+      setFontGateError(errorMessage(error));
       throw error;
     } finally {
       busyRef.current = false;
@@ -209,6 +214,8 @@ export function BenchRunner({
     const api = installBenchApi({
       experiment,
       run: (opts, signals) => executeRef.current(opts, signals),
+      // Real DOM/canvas paths (same helpers as the strategies) after ensureBenchFont.
+      probeTextWidths: (sample) => probeDomCanvasParity(sample),
     });
     apiRef.current = api;
 
@@ -216,9 +223,11 @@ export function BenchRunner({
     const auto = parseAutoParams(window.location.search);
     if (auto && !autoStartedRef.current) {
       autoStartedRef.current = true;
-      void waitForFonts()
-        .then(() => api.run(auto))
-        .catch(() => {});
+      // Route through api.run so font-unresolved sets status=error and rejects whenDone
+      // (a separate waitForFonts().catch(() => {}) left the driver hanging on idle).
+      void api.run(auto).catch((error) => {
+        setFontGateError(errorMessage(error));
+      });
     }
     return () => {
       if (window.__bench === api) delete window.__bench;
@@ -253,28 +262,37 @@ export function BenchRunner({
     busyRef.current = true;
     setRunning(true);
     setPreWarmState("running");
-    await waitForFonts();
-    for (const strategyName of strategies) {
-      if (!activeStrategies.has(strategyName)) continue;
-      const text = loremOfLength(selectedLength);
-      const strategy = strategyMap[strategyName];
-      try {
-        for (let i = 0; i < 4; i++) {
+    setFontGateError(null);
+    try {
+      await waitForFonts();
+      for (const strategyName of strategies) {
+        if (!activeStrategies.has(strategyName)) continue;
+        const text = loremOfLength(selectedLength);
+        const strategy = strategyMap[strategyName];
+        try {
+          for (let i = 0; i < 4; i++) {
+            const { measurer } = await strategy.prepareForText(text);
+            measurer.teardown?.();
+            await waitForIdle();
+          }
           const { measurer } = await strategy.prepareForText(text);
-          measurer.teardown?.();
-          await waitForIdle();
-        }
-        const { measurer } = await strategy.prepareForText(text);
-        await runBench(
-          { measure: () => { measurer.measure(containerWidthPx); }, teardown: () => { measurer.teardown?.(); } },
-          { warmup: 100, iterations: 1 },
-        );
-      } catch {}
-      await waitForIdle();
+          await runBench(
+            { measure: () => { measurer.measure(containerWidthPx); }, teardown: () => { measurer.teardown?.(); } },
+            { warmup: 100, iterations: 1 },
+          );
+        } catch {}
+        await waitForIdle();
+      }
+      setPreWarmState("done");
+    } catch (error) {
+      const message = errorMessage(error);
+      setFontGateError(message);
+      setBenchStatus("error");
+      setPreWarmState("idle");
+    } finally {
+      busyRef.current = false;
+      setRunning(false);
     }
-    busyRef.current = false;
-    setRunning(false);
-    setPreWarmState("done");
   }
 
   // Reads live progress from the first running cell for selectedLength.
@@ -308,6 +326,16 @@ export function BenchRunner({
         className="rounded-lg p-8 max-w-[700px]"
         style={{ background: "var(--color-surface)", border: "1px solid var(--color-border)" }}
       >
+        {fontGateError && (
+          <p
+            data-testid="bench-font-error"
+            className="font-mono text-[12px] leading-[1.5] mb-6"
+            style={{ color: "var(--color-error)" }}
+          >
+            {fontGateError}
+          </p>
+        )}
+
         {/* Unsupported browser warning */}
         {browserWarning && (
           <div

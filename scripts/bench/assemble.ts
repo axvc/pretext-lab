@@ -28,7 +28,14 @@ export type AssembleInput = {
     };
     devtools: "closed" | "open" | "unknown";
     idleGate: GateResult;
-    font: { requested: string; resolved: boolean };
+    font: {
+      requested: string;
+      resolved: boolean;
+      source?: "self-hosted";
+      version?: string;
+      sha256?: string;
+      widths?: { inter: number; serif: number; sans: number; mono: number };
+    };
     load: {
       before: { loadavg1: number; power: string; thermal: { throttled: boolean } };
       after: { loadavg1: number; power: string; thermal: { throttled: boolean } };
@@ -49,8 +56,8 @@ export type AssembleInput = {
 
 /**
  * Build a Zod-validatable RunRecord over wrapPageRecord.
- * host.font stays strict { requested, resolved }; probe widths belong in notes.
- * host.load is an extra key kept by HostSchema's looseObject.
+ * host.font carries requested/resolved plus self-hosted source, version, sha256,
+ * and probe widths. host.load is an extra key kept by HostSchema's looseObject.
  */
 export function buildRunRecord(input: AssembleInput): RunRecord {
   const { snapshot, machineLabel, browser, devtools, idleGate, font, load } = input.host;
@@ -75,7 +82,14 @@ export function buildRunRecord(input: AssembleInput): RunRecord {
     },
     devtools,
     idleGate: { status: idleGate.status, rules: idleGate.rules },
-    font: { requested: font.requested, resolved: font.resolved },
+    font: {
+      requested: font.requested,
+      resolved: font.resolved,
+      ...(font.source ? { source: font.source } : {}),
+      ...(font.version ? { version: font.version } : {}),
+      ...(font.sha256 ? { sha256: font.sha256 } : {}),
+      ...(font.widths ? { widths: font.widths } : {}),
+    },
     load,
   };
 

@@ -55,6 +55,10 @@ One `safaridriver` session at a time; the automation window is headed — there 
 
 The runner pins `webdriverio@10.2.0`. v10 removed `browser.executeAsync`; long page calls use `browser.execute(async () => …)` and return a promise. Session `script` timeout and `bidiResponseTimeout` are both raised to the campaign deadline. `connectionRetryCount` stays `0` so a timed-out HTTP call cannot re-execute the benchmark.
 
+## Font gate
+
+Bench and experiment pages load a self-hosted static Inter Regular (rsms/inter 4.1, SHA pinned in `src/lib/bench/font.ts`). Before timing, the page harness awaits `document.fonts.load(BENCH_FONT, sample)` and verifies resolution with a canvas width probe (Inter must differ from serif/sans/mono); `document.fonts.check` alone is not enough. Otherwise the run is font-unresolved. The Mac runner writes structured `host.font` (`requested`, `resolved`, `source`, `version`, `sha256`, `widths`). For `kind=benchmark`, `font.resolved !== true` fails `evaluateAcceptance` / `results:check` with no notes bypass. Calibration keeps the older notes-based warning/fail path. When `font.sha256` is present it must match the pinned constant.
+
 ## Headed only for publication
 
 Published numbers are headed only. Headless is allowed only as an internal proxy (within about 1.3 percent in the spike). A record with `host.browser.headless === true` is never accepted (`evaluateAcceptance`).

@@ -85,6 +85,21 @@ describe("runSession", () => {
     expect(done).toHaveLength(1);
   });
 
+  it("surfaces font-unresolved from waitForFonts before any cell runs", async () => {
+    await expect(
+      runSession(
+        { ...base, lengths: [10], strategies: ["dom"] },
+        {},
+        {
+          ...deps,
+          waitForFonts: async () => {
+            throw new Error("font-unresolved: document.fonts.check failed");
+          },
+        },
+      ),
+    ).rejects.toThrow(/font-unresolved/);
+  });
+
   it("flags truncated cells", async () => {
     const slow: Strategy = {
       name: "dom",

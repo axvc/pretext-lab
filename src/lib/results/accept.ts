@@ -1,3 +1,4 @@
+import { INTER_FONT_SHA256, INTER_FONT_VERSION } from "../bench/font";
 import { CANARY_MAX_DRIFT_PCT, canaryDriftPct, reportable } from "./policy";
 import type { RunRecord } from "./schema";
 
@@ -42,12 +43,26 @@ export function evaluateAcceptance(record: RunRecord): Acceptance {
   }
 
   const font = record.host.font;
-  if (!font || !font.resolved) {
-    if (record.notes.trim() === "") {
-      reasons.push("font.resolved is not true and notes do not explain it");
-    } else {
-      warnings.push("font did not resolve; accepted on the strength of the notes");
+  if (record.kind === "benchmark") {
+    // Unresolved Inter is a hard failure. Notes are not a bypass.
+    if (!font || font.resolved !== true) {
+      reasons.push("font.resolved is not true");
     }
+  } else if (record.kind === "calibration") {
+    // Keep the previous calibration behaviour: fail without notes, warn with notes.
+    if (!font || font.resolved !== true) {
+      if (record.notes.trim() === "") {
+        reasons.push("font.resolved is not true and notes do not explain it");
+      } else {
+        warnings.push("font did not resolve; accepted on the strength of the notes");
+      }
+    }
+  }
+
+  if (font?.sha256 && font.sha256 !== INTER_FONT_SHA256) {
+    reasons.push(
+      `font.sha256 ${font.sha256} does not match pinned Inter ${INTER_FONT_VERSION} (${INTER_FONT_SHA256})`,
+    );
   }
 
   return { ok: reasons.length === 0, reasons, warnings };

@@ -35,7 +35,14 @@ export function runRecord(over: Partial<Parameters<typeof wrapPageRecord>[0]> & 
       browser: { name: "Safari", version: "26.3", channel: "stock", headless: false },
       devtools: "closed",
       idleGate: { status: "passed", rules: ["loadavg1<1.0"] },
-      font: { requested: "Inter", resolved: true },
+      font: {
+        requested: "Inter",
+        resolved: true,
+        source: "self-hosted",
+        version: "4.1",
+        sha256: "e06f6b1bc553aaea4e4668023ed0ab0a147129c3107f511bc7d03d361b0ae085",
+        widths: { inter: 201.7, serif: 185.9, sans: 193.7, mono: 173.4 },
+      },
     },
     build: over.build ?? {
       gitSha: "ca09ce5aaaaaaa", gitDirty: false, branch: "main", buildMode: "prod",

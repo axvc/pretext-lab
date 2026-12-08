@@ -70,7 +70,16 @@ try {
       },
       devtools: values.devtools as "closed",
       idleGate: { status: values["idle-gate"] as "passed", rules: [] },
-      ...(values["font-resolved"] ? { font: { requested: "Inter", resolved: values["font-resolved"] === "true" } } : {}),
+      // Only requested/resolved here. source/version/sha256 stay unset unless the
+      // record itself proves them (e.g. runner probe widths); do not stamp from checkout.
+      ...(values["font-resolved"]
+        ? {
+            font: {
+              requested: "Inter",
+              resolved: values["font-resolved"] === "true",
+            },
+          }
+        : {}),
     },
     build: {
       gitSha,

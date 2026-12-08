@@ -25,6 +25,14 @@ export type BenchStatus = "idle" | "running" | "done" | "error";
 
 export type BenchProgress = { done: number; total: number; current: string | null };
 
+export type TextWidthParity = {
+  dom: number;
+  canvas: number;
+  serif: number;
+  sans: number;
+  delta: number;
+};
+
 export type BenchApi = {
   schemaVersion: 1;
   experiment: string;
@@ -35,11 +43,17 @@ export type BenchApi = {
   run(opts?: RunOpts): Promise<PageRunRecord>;
   /** Resolves with the next finished record (or the last one if already done). Rejects on a failed run. */
   whenDone(): Promise<PageRunRecord>;
+  /**
+   * After the font gate, measure a sample via the real DOM and canvas bench paths.
+   * Used by e2e parity checks. Throws `font-unresolved` when the face did not resolve.
+   */
+  probeTextWidths(sample?: string): Promise<TextWidthParity>;
 };
 
 export type BenchAdapter = {
   experiment: string;
   run(opts: RunOpts, signals: { onProgress: (progress: BenchProgress) => void }): Promise<PageRunRecord>;
+  probeTextWidths(sample?: string): Promise<TextWidthParity>;
 };
 
 export function installBenchApi(
@@ -86,6 +100,9 @@ export function installBenchApi(
       return new Promise<PageRunRecord>((resolve, reject) => {
         waiters.push({ resolve, reject });
       });
+    },
+    probeTextWidths(sample) {
+      return adapter.probeTextWidths(sample);
     },
   };
 

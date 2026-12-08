@@ -8,6 +8,13 @@ import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
 import { createRequire } from "node:module";
+import {
+  BENCH_FONT,
+  BENCH_FONT_SAMPLE,
+  INTER_FONT_SOURCE,
+  INTER_FONT_VERSION,
+  benchFontHostFields,
+} from "../../src/lib/bench/font";
 import { CAMPAIGN_ID_RE, RUN_KINDS, type RunKind } from "../../src/lib/results/schema";
 import { evaluateAcceptance } from "../../src/lib/results/accept";
 import { canaryDriftPct } from "../../src/lib/results/policy";
@@ -193,22 +200,31 @@ async function probeFont(browser: WebdriverIO.Browser): Promise<{
   resolved: boolean;
   widths: { inter: number; serif: number; sans: number; mono: number };
 }> {
-  return browser.execute(() => {
-    const canvas = document.createElement("canvas");
-    const ctx = canvas.getContext("2d");
-    if (!ctx) return { resolved: false, widths: { inter: 0, serif: 0, sans: 0, mono: 0 } };
-    const sample = "Hamburgelfonsix";
-    const measure = (font: string) => {
-      ctx.font = font;
-      return ctx.measureText(sample).width;
-    };
-    const inter = measure('16px "Inter"');
-    const serif = measure("16px serif");
-    const sans = measure("16px sans-serif");
-    const mono = measure("16px monospace");
-    const resolved = inter !== serif && inter !== sans && inter !== mono;
-    return { resolved, widths: { inter, serif, sans, mono } };
-  });
+  return browser.execute(
+    async (requested: string, sample: string) => {
+      try {
+        await document.fonts.load(requested, sample);
+      } catch {
+        /* fall through to check + width probe */
+      }
+      const checkOk = document.fonts.check(requested, sample);
+      const canvas = document.createElement("canvas");
+      const ctx = canvas.getContext("2d");
+      if (!ctx) return { resolved: false, widths: { inter: 0, serif: 0, sans: 0, mono: 0 } };
+      const measure = (font: string) => {
+        ctx.font = font;
+        return ctx.measureText(sample).width;
+      };
+      const inter = measure(requested);
+      const serif = measure("16px serif");
+      const sans = measure("16px sans-serif");
+      const mono = measure("16px monospace");
+      const resolved = checkOk && inter !== serif && inter !== sans && inter !== mono;
+      return { resolved, widths: { inter, serif, sans, mono } };
+    },
+    BENCH_FONT,
+    BENCH_FONT_SAMPLE,
+  );
 }
 
 async function runPage(
@@ -499,6 +515,16 @@ async function main(): Promise<void> {
               process.platform === "darwin" ? await collectHostEnv(realExec) : preflight.host;
             const beforeGate = evaluateIdleGate(beforeHost, gateNames);
             const font = await probeFont(handle.browser);
+            console.log(
+              `font probe: resolved=${font.resolved} widths=${JSON.stringify(font.widths)} ` +
+                `(${INTER_FONT_SOURCE}@${INTER_FONT_VERSION})`,
+            );
+            if (!font.resolved) {
+              throw new Error(
+                `font-unresolved: Inter did not resolve after document.fonts.load ` +
+                  `(widths=${JSON.stringify(font.widths)})`,
+              );
+            }
             const beforeDev = (await handle.browser.execute(DEVTOOLS_PROBE_FN)) as DevtoolsProbe;
 
             const canaryOpts: RunOptsPage = {
@@ -558,10 +584,10 @@ async function main(): Promise<void> {
 
             const notesParts = [
               `windowSize=1280x900`,
-              `fontWidths=${JSON.stringify(font.widths)}`,
               `devtoolsHeuristic=outer-inner delta; closed only when stable and no pre-existing browser`,
               `slot=${slot.browser}#${slot.repeat}`,
               `seed=${seed}`,
+              `interFont=${INTER_FONT_SOURCE}@${INTER_FONT_VERSION}`,
             ];
 
             const record = buildRunRecord({
@@ -580,7 +606,7 @@ async function main(): Promise<void> {
                 },
                 devtools,
                 idleGate: beforeGate,
-                font: { requested: "Inter", resolved: font.resolved },
+                font: benchFontHostFields(font.resolved, font.widths),
                 load: { before: loadSnapshot(beforeHost), after: loadSnapshot(afterHost) },
               },
               build: {

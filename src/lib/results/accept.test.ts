@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { INTER_FONT_SHA256 } from "../bench/font";
 import { evaluateAcceptance } from "./accept";
 import { cell, pageRecord, runRecord } from "./testing";
 
@@ -36,12 +37,50 @@ describe("evaluateAcceptance", () => {
     expect(result.warnings.join("\n")).toContain("pretext-100 has n=30");
   });
 
-  it("requires a resolved font or an explanatory note", () => {
+  it("hard-fails kind=benchmark when font.resolved is not true, even with notes", () => {
     const record = runRecord();
     record.host.font = { requested: "Inter", resolved: false };
-    expect(evaluateAcceptance(record).ok).toBe(false);
     record.notes = "Inter missing on this machine; fallback font used for all runs";
-    expect(evaluateAcceptance(record).ok).toBe(true);
+    const failed = evaluateAcceptance(record);
+    expect(failed.ok).toBe(false);
+    expect(failed.reasons).toContain("font.resolved is not true");
+  });
+
+  it("passes kind=benchmark when font.resolved is true", () => {
+    const record = runRecord();
+    record.host.font = {
+      requested: "Inter",
+      resolved: true,
+      source: "self-hosted",
+      version: "4.1",
+      sha256: INTER_FONT_SHA256,
+      widths: { inter: 200, serif: 180, sans: 190, mono: 170 },
+    };
+    expect(evaluateAcceptance(record)).toMatchObject({ ok: true, reasons: [] });
+  });
+
+  it("for kind=calibration, requires notes when font.resolved is not true", () => {
+    const record = runRecord({ kind: "calibration" });
+    record.host.font = { requested: "Inter", resolved: false };
+    record.notes = "";
+    expect(evaluateAcceptance(record).ok).toBe(false);
+    expect(evaluateAcceptance(record).reasons).toContain(
+      "font.resolved is not true and notes do not explain it",
+    );
+    record.notes = "Inter missing on this machine; fallback font used for all runs";
+    const warned = evaluateAcceptance(record);
+    expect(warned.ok).toBe(true);
+    expect(warned.warnings.join("\n")).toContain("font did not resolve");
+  });
+
+  it("fails when font.sha256 is present but does not match the pinned Inter file", () => {
+    const record = runRecord();
+    record.host.font = {
+      requested: "Inter",
+      resolved: true,
+      sha256: "0".repeat(64),
+    };
+    expect(evaluateAcceptance(record).reasons.join("\n")).toContain("font.sha256");
   });
 
   it("never accepts smoke or exploratory runs", () => {

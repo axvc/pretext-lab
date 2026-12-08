@@ -139,7 +139,27 @@ export const HostSchema = z.looseObject({
     status: z.enum(["passed", "failed", "unknown"]),
     rules: z.array(z.string()),
   }),
-  font: z.object({ requested: z.string(), resolved: z.boolean() }).optional(),
+  /**
+   * Benchmark font facts. Additive fields (`source`, `version`, `sha256`, `widths`)
+   * are optional so schemaVersion 1 records without them still parse.
+   */
+  font: z
+    .object({
+      requested: z.string(),
+      resolved: z.boolean(),
+      source: z.literal("self-hosted").optional(),
+      version: z.string().optional(),
+      sha256: z.string().optional(),
+      widths: z
+        .object({
+          inter: z.number(),
+          serif: z.number(),
+          sans: z.number(),
+          mono: z.number(),
+        })
+        .optional(),
+    })
+    .optional(),
 });
 
 export const BuildSchema = z.looseObject({

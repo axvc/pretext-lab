@@ -1,0 +1,74 @@
+# Benchmarking (Mac mini runner)
+
+## Purpose and tiers
+
+This lab has two automation tiers. **Tier A** is Playwright smoke (`pnpm e2e*`) — page loads, the Exp 01 runner, and the automation API. It never produces publishable timings, and Playwright WebKit is never a Safari proxy. **Tier B** is this Mac bench runner (`pnpm bench:*`): headed stock Chrome, stock Firefox, and real Safari on a real consumer Mac mini M4, driven through WebdriverIO, writing Zod-validatable run records into `results/local/`. Only Tier B on that machine may become published numbers.
+
+## One-time setup on the Mac mini
+
+1. Stock browsers installed: Chrome, Firefox, Safari (the versions the campaign will report).
+2. Enable Safari automation once: `safaridriver --enable`.
+3. Fresh git checkout of the branch. Do **not** use a working tree where `scripts/` is git-excluded or otherwise incomplete — the runner lives under `scripts/bench/`.
+4. `pnpm install`, Node from `.nvmrc`.
+5. `pnpm bench:drivers` — installs chromedriver (matching stock Chrome) and geckodriver **0.37.1** into `~/.cache/pretext-lab/drivers`. Idempotent; preflight itself never downloads.
+
+## Command sequence
+
+```bash
+pnpm bench:build
+pnpm bench:drivers
+pnpm bench:preflight -- --kind benchmark --browsers chrome,firefox,safari
+pnpm bench:run -- --experiment 01-single-measurement --browsers safari,chrome,firefox \
+  --repeats 5 --lengths 1000,5000 --campaign <campaign-id> --kind benchmark --seed <n>
+# inspect results/local/<runId>.json
+pnpm results:check results/local/<runId>.json
+pnpm results:add results/local/<runId>.json   # only after human acceptance
+pnpm results:log
+# then open a PR that commits promoted results — never raw spike JSON
+```
+
+`pnpm bench:preview` serves `dist-bench` on `127.0.0.1:4321` with `--strictPort` (a busy port fails fast instead of falling through). The runner starts preview itself, pipes stderr, aborts if the process exits, and checks that the served `/bench-build.json` matches the local `dist-bench` marker before any browser launches. Preflight also refuses when port 4321 is already in use. You usually do not need to start preview by hand; if a stale server is left over, stop it (`astro preview stop` or free the port) before `bench:run`.
+
+For smoke campaigns prefer `--lengths 1000,5000` (not `10,100`): Firefox and Safari have 1 ms timer resolution, so tiny lengths often yield p50 = 0. After the campaign the runner reports leftover browsers, drivers, or `pretext-bench-ff-*` profile dirs if teardown missed anything.
+
+## Idle windows
+
+Preflight and each slot re-check an idle gate: load average, AC power, other-process CPU, thermal nominal, and HID idle time (default ≥ 120 s). Ask the machine owner for a quiet window; leave the machine alone; keep it plugged in. Do not open DevTools, do not start other browsers, do not touch the keyboard or mouse during a campaign. `caffeinate -dimsu -w <pid>` is spawned so sleep cannot outlive the runner.
+
+DevTools safety relies on runner-launched sessions only: preflight refuses when a target browser is already running, and the runner never passes DevTools-open flags.
+
+## Firefox launch notes
+
+Firefox cannot be spawned as a child of a remote shell (profile errors, then “Failed to read marionette port”). The runner launches it detached via LaunchServices:
+
+```bash
+open -n -a Firefox --args -marionette -no-remote -profile <fresh dir>
+```
+
+The fresh profile’s `user.js` sets `marionette.port` to **2828**, and disables app updates (`app.update.disabledForTesting`, `app.update.auto`). After TCP `127.0.0.1:2828` accepts connections, geckodriver attaches with `--connect-existing --marionette-port 2828`. Teardown deletes the session, stops geckodriver, terminates only Firefox processes whose command line contains that profile dir, then removes the profile dir (only under `os.tmpdir()/pretext-bench-ff-*`).
+
+## Safari notes
+
+One `safaridriver` session at a time; the automation window is headed — there is no headless Safari. Timer resolution is 1 ms; `crossOriginIsolated` is false. Record `page.env` as the page reports it. Prefer a canary cell whose batch lasts at least 20 timer resolutions (default canary: `canvas-5000`).
+
+## WebdriverIO note
+
+The runner pins `webdriverio@10.2.0`. v10 removed `browser.executeAsync`; long page calls use `browser.execute(async () => …)` and return a promise. Session `script` timeout and `bidiResponseTimeout` are both raised to the campaign deadline. `connectionRetryCount` stays `0` so a timed-out HTTP call cannot re-execute the benchmark.
+
+## Headed only for publication
+
+Published numbers are headed only. Headless is allowed only as an internal proxy (within about 1.3 percent in the spike). A record with `host.browser.headless === true` is never accepted (`evaluateAcceptance`).
+
+DevTools closed/open is a **heuristic** (outer−inner window deltas before and after the run). Treat “closed” as evidence only when both readings are stable and no target browser process pre-existed. When unsure, the record gets `devtools: "unknown"` and must not be published as a benchmark.
+
+## What the agent must not publish or commit
+
+- Playwright WebKit (or any Linux browser) as Safari or as a published number
+- Any number from the cloud box or CI
+- Raw spike JSON, smoke JSON, or anything under `results/local/` (gitignored — keep it that way)
+- Truncated cells with p95 or p99 presented as reportable
+- Runs with a failed idle gate, `devtools: "unknown"` / `"open"`, or a non-prod build
+- Chrome for Testing instead of stock Chrome
+- Driver binaries or Firefox profile directories
+
+Percentile policy lives in `src/lib/results/policy.ts`: p95 only at n≥100, p99 only at n≥500, truncated cells get p50 only. Do not duplicate those constants.

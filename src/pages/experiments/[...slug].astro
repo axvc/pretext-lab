@@ -4,9 +4,11 @@ import ExperimentLayout from "@/layouts/ExperimentLayout.astro";
 
 export async function getStaticPaths() {
   const entries = await getCollection("experiments");
-  // Drafts are dev-only: a draft page carries unmeasured placeholder figures, and this site's
-  // whole claim is that published numbers are real. Production builds omit them entirely.
-  const visible = import.meta.env.PROD
+  // Drafts are omitted from production builds (unmeasured placeholders). Bench builds set
+  // BENCH_INCLUDE_DRAFTS=1 so draft experiment pages exist under dist-bench for local runs.
+  // Use process.env: non-PUBLIC_ vars are not guaranteed on import.meta.env.
+  const includeDrafts = process.env.BENCH_INCLUDE_DRAFTS === "1";
+  const visible = import.meta.env.PROD && !includeDrafts
     ? entries.filter((entry) => entry.data.status !== "draft")
     : entries;
   return visible.map((entry) => ({

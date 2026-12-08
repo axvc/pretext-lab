@@ -49,4 +49,19 @@ describe("evaluateAcceptance", () => {
     const smoke = runRecord({ kind: "smoke" });
     expect(evaluateAcceptance(smoke).reasons[0]).toContain("local only");
   });
+
+  it("never accepts a headless benchmark; the same record headed passes", () => {
+    const headed = runRecord();
+    expect(evaluateAcceptance(headed).ok).toBe(true);
+    const headless = runRecord({
+      host: {
+        ...headed.host,
+        browser: { ...headed.host.browser, headless: true },
+      },
+    });
+    expect(evaluateAcceptance(headless).ok).toBe(false);
+    expect(evaluateAcceptance(headless).reasons).toContain(
+      "headless runs are an internal proxy and are never accepted",
+    );
+  });
 });

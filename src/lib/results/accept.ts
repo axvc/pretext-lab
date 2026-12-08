@@ -18,6 +18,9 @@ export function evaluateAcceptance(record: RunRecord): Acceptance {
   if (record.build.gitDirty) reasons.push("git tree was dirty");
   if (record.host.devtools !== "closed") reasons.push(`devtools is ${record.host.devtools}, not closed`);
   if (record.host.idleGate.status !== "passed") reasons.push(`idle gate is ${record.host.idleGate.status}`);
+  if (record.host.browser.headless) {
+    reasons.push("headless runs are an internal proxy and are never accepted");
+  }
 
   if (!record.canary) {
     reasons.push("canary is missing");

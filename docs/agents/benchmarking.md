@@ -35,11 +35,11 @@ For smoke campaigns prefer `--lengths 1000,5000` (not `10,100`): Firefox and Saf
 
 `--max-duration-ms` is a **per-cell** timed-loop budget. One sample is a batch (default 1000 ops), so a slow cell can burn hundreds of milliseconds per sample. After Inter became self-hosted, a DOM-5000 sample is about 270–320 ms in Chrome/Firefox; with a 5 s budget that fits only ~16–19 samples.
 
-Before timing each cell, the harness estimates per-sample cost from warmup (median op time × batch size), or uses `--sample-cost-ms` when provided (`dom-5000=270,canvas-5000=40`). If requested `iterations` cannot fit:
+**How cost is estimated.** Warmup (and a dedicated estimate probe when warmup is shorter than `batchSize`) times **whole batches** of `batchSize` ops, not single ops. That keeps the estimate above timer resolution (1 ms on Firefox/Safari; ~0.1 ms on Chrome). Single-op medians can round to 0 and must not be used. `--sample-cost-ms key=ms` (`dom-5000=270,canvas-5000=40`) still overrides the estimate for planning.
 
-- the run log warns up front (and the cell/`notes` record the budget assessment)
-- for `kind=benchmark` or `calibration`, the cell refuses to start timing unless you pass `--allow-truncation`
-- `kind=smoke` / `exploratory` allow truncation by default
+**When the warning appears.** The Mac runner calls `window.__bench.estimateBudgets` first, logs every budget warning in the Node run log, then starts timed samples. In-page, `onBudget` fires after the estimate and before that cell's timed loop. A non-positive or missing estimate is **cannot verify** (same policy as truncation).
+
+**Refusal scope.** For `kind=benchmark` or `calibration` without `--allow-truncation`, if any planned cell would truncate or cannot be verified, the slot aborts **before any timed samples**. Smoke and exploratory allow truncation/unverified costs by default.
 
 Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
 
@@ -49,14 +49,16 @@ pnpm bench:run -- --kind smoke --browsers chrome,firefox,safari \
   --max-duration-ms 5000 --allow-truncation --campaign smoke-<id>
 ```
 
-To plan without relying on warmup alone, pass known costs:
+To plan without relying on in-browser estimate alone:
 
 ```bash
 pnpm bench:run -- --kind benchmark --sample-cost-ms dom-5000=320,dom-1000=65 \
   --iterations 1000 --max-duration-ms 60000 ...
-# or accept truncation explicitly:
+# or accept truncation / unverified costs explicitly:
 pnpm bench:run -- --kind benchmark --allow-truncation --max-duration-ms 5000 ...
 ```
+
+Leftover cleanup matches runner-spawned Chrome via `--user-data-dir=…/pretext-bench-chrome-*` (same prefix the launcher uses), Firefox `pretext-bench-ff-*` profiles, drivers, and Safari `--automation`.
 
 ## Idle windows
 

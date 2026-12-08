@@ -1,6 +1,6 @@
 import {
   assessCellBudget,
-  estimateSampleMsFromWarmup,
+  estimateSampleMsFromBatchWalls,
   type CellBudgetAssessment,
 } from "./budget";
 import type { BenchOpts, BenchResult, BenchSpec } from "./types";
@@ -35,74 +35,97 @@ export async function runBench(
   const batchSize = opts.batchSize ?? BENCH_DEFAULTS.batchSize;
   const maxDurationMs = opts.maxDurationMs ?? BENCH_DEFAULTS.maxDurationMs;
   const allowTruncation = opts.allowTruncation !== false;
-  const { onProgress } = opts;
+  const now = opts.now ?? (() => performance.now());
+  const { onProgress, onBudget } = opts;
 
   let setupMs: number | null = null;
   let truncated = false;
   let budget: CellBudgetAssessment | undefined;
   if (spec.setup) {
-    const t0 = performance.now();
+    const t0 = now();
     await spec.setup();
-    setupMs = performance.now() - t0;
+    setupMs = now() - t0;
   }
 
   const timings: number[] = [];
   let sink = 0;
-  const measuredWarmupOpMs: number[] = [];
+  const measuredBatchWallMs: number[] = [];
 
   try {
-    // Report warmup progress at each 10% milestone regardless of time,
-    // so even sub-millisecond warmup phases show visible progress.
+    // Warmup in whole batches so wall times survive coarse timers (1 ms Firefox/Safari).
+    let warmed = 0;
     let lastPct = 0;
-    for (let i = 0; i < warmup; i++) {
-      const w0 = performance.now();
-      sink += Number(await spec.measure()) | 0;
-      measuredWarmupOpMs.push(performance.now() - w0);
+    while (warmed < warmup) {
+      const n = Math.min(batchSize, warmup - warmed);
+      const w0 = now();
+      for (let j = 0; j < n; j++) {
+        sink += Number(await spec.measure()) | 0;
+      }
+      const elapsed = now() - w0;
+      if (n === batchSize) measuredBatchWallMs.push(elapsed);
+      warmed += n;
       if (onProgress) {
-        const pct = Math.floor(((i + 1) / warmup) * 10);
+        const pct = Math.floor((warmed / warmup) * 10);
         if (pct > lastPct) {
           lastPct = pct;
-          onProgress(i + 1, warmup, "warmup");
+          onProgress(warmed, warmup, "warmup");
         }
       }
     }
 
-    const warmupOpMs = opts.warmupOpMs ?? measuredWarmupOpMs;
-    let sampleMs: number | undefined = opts.sampleCostMs;
-    if (sampleMs === undefined && warmupOpMs.length > 0) {
-      sampleMs = estimateSampleMsFromWarmup(warmupOpMs, batchSize);
-    }
-    if (sampleMs !== undefined) {
-      budget = assessCellBudget({
-        key: opts.cellKey,
-        requestedN: iterations,
-        maxDurationMs,
-        sampleMs,
-      });
-      if (budget.wouldTruncate && !allowTruncation) {
-        throw new Error(
-          budget.warning ??
-            `cell budget cannot fit requested n=${iterations} inside maxDurationMs=${maxDurationMs}`,
-        );
+    // Guarantee at least one full-batch wall sample for the estimate when cost is not explicit.
+    // Covers warmup=0 and warmup < batchSize (common smoke: warmup 50, batchSize 1000).
+    if (opts.sampleCostMs === undefined && opts.estimateBatchWallMs === undefined) {
+      if (measuredBatchWallMs.length === 0) {
+        const w0 = now();
+        for (let j = 0; j < batchSize; j++) {
+          sink += Number(await spec.measure()) | 0;
+        }
+        measuredBatchWallMs.push(now() - w0);
       }
     }
 
-    const start = performance.now();
+    const batchWallMs = opts.estimateBatchWallMs ?? measuredBatchWallMs;
+    let sampleMs: number | null;
+    if (opts.sampleCostMs !== undefined) {
+      sampleMs = opts.sampleCostMs;
+    } else if (batchWallMs.length > 0) {
+      sampleMs = estimateSampleMsFromBatchWalls(batchWallMs);
+    } else {
+      sampleMs = null;
+    }
+
+    const budgetRequestedN = opts.budgetRequestedN ?? iterations;
+    budget = assessCellBudget({
+      key: opts.cellKey,
+      requestedN: budgetRequestedN,
+      maxDurationMs,
+      sampleMs,
+    });
+    onBudget?.(budget);
+    if (budget.requiresAllowTruncation && !allowTruncation) {
+      throw new Error(
+        budget.warning ??
+          `cell budget cannot proceed for n=${budgetRequestedN} inside maxDurationMs=${maxDurationMs}`,
+      );
+    }
+
+    const start = now();
     let lastProgress = -Infinity;
 
     for (let i = 0; i < iterations; i++) {
-      if (performance.now() - start > maxDurationMs) {
+      if (now() - start > maxDurationMs) {
         truncated = true;
         break;
       }
-      const t0 = performance.now();
+      const t0 = now();
       for (let j = 0; j < batchSize; j++) {
         sink += Number(await spec.measure()) | 0;
       }
-      timings.push((performance.now() - t0) / batchSize);
-      const now = performance.now();
-      if (onProgress && now - lastProgress > 100) {
-        lastProgress = now;
+      timings.push((now() - t0) / batchSize);
+      const tNow = now();
+      if (onProgress && tNow - lastProgress > 100) {
+        lastProgress = tNow;
         onProgress(i + 1, iterations, "iter");
       }
     }

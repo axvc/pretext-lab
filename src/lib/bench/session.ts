@@ -1,4 +1,8 @@
-import type { CellBudgetAssessment } from "./budget";
+import {
+  assessCellBudget,
+  budgetRequiresAllowTruncation,
+  type CellBudgetAssessment,
+} from "./budget";
 import { ensureBenchFont } from "./font";
 import { BENCH_DEFAULTS, runBench } from "./run-bench";
 import { summarize } from "./summarize";
@@ -61,18 +65,26 @@ export type SessionConfig = {
   /** CSS font shorthand. Default BENCH_FONT. */
   font?: string;
   /**
-   * When false, a cell whose requested n cannot fit the duration budget fails
-   * before timing. Default true for UI / smoke.
+   * When false, refuse before any timed samples if a cell cannot fit or the cost
+   * cannot be verified. Default true for UI / smoke.
    */
   allowTruncation?: boolean;
   /** Explicit per-sample costs (ms) keyed by cell key, e.g. { "dom-5000": 270 }. */
   sampleCostMsByKey?: Record<string, number>;
+  /**
+   * When true, estimate every cell before timing any and refuse the whole session
+   * if budget policy blocks. When false/omit, estimate per cell just before its
+   * timed loop (still via onBudget before samples).
+   */
+  upfrontBudget?: boolean;
 };
 
 export type SessionHooks = {
   onCellState?: (key: CellKey, state: CellState) => void;
   onCellStart?: (key: CellKey) => void;
   onCellDone?: (result: CellResult) => void;
+  /** Fired when a cell's budget is known, before that cell's timed samples. */
+  onBudget?: (assessment: CellBudgetAssessment) => void;
 };
 
 export type SessionDeps = {
@@ -116,6 +128,100 @@ function sleep(ms: number): Promise<void> {
 }
 
 /**
+ * Estimate each cell's sample cost (warmup + full-batch probe) without collecting
+ * timed samples. Used for up-front budget preflight before any timing.
+ */
+export async function estimateSessionBudgets(
+  config: SessionConfig,
+  hooks: SessionHooks = {},
+  deps: SessionDeps = {},
+): Promise<CellBudgetAssessment[]> {
+  const strategies = deps.strategies ?? strategyMap;
+  const fonts = deps.waitForFonts ?? waitForFonts;
+  const idle = deps.waitForIdle ?? waitForIdle;
+  const batchSize = config.batchSize ?? BENCH_DEFAULTS.batchSize;
+  const maxDurationMs = config.maxDurationMs ?? BENCH_DEFAULTS.maxDurationMs;
+  const assessments: CellBudgetAssessment[] = [];
+
+  await fonts();
+  for (const strategyName of config.strategies) {
+    for (const length of config.lengths) {
+      const key = cellKey(strategyName, length);
+      const explicit = config.sampleCostMsByKey?.[key];
+      if (explicit !== undefined) {
+        const a = assessCellBudget({
+          key,
+          requestedN: config.iterations,
+          maxDurationMs,
+          sampleMs: explicit,
+        });
+        hooks.onBudget?.(a);
+        assessments.push(a);
+        continue;
+      }
+
+      hooks.onCellState?.(key, { kind: "running", phase: "warmup" });
+      try {
+        const text = loremOfLength(length);
+        const strategy = strategies[strategyName];
+        const { measurer } = await strategy.prepareForText(text, { font: config.font });
+        try {
+          const { budget } = await runBench(
+            {
+              measure: () => {
+                measurer.measure(config.containerWidthPx);
+              },
+              teardown: () => {
+                measurer.teardown?.();
+              },
+            },
+            {
+              warmup: config.warmup,
+              iterations: 0,
+              budgetRequestedN: config.iterations,
+              batchSize,
+              maxDurationMs,
+              allowTruncation: true,
+              cellKey: key,
+              onBudget: (a) => {
+                hooks.onBudget?.(a);
+              },
+              onProgress: (current, total, phase) => {
+                hooks.onCellState?.(key, { kind: "running", phase, progress: { current, total } });
+              },
+            },
+          );
+          assessments.push(
+            budget ??
+              assessCellBudget({
+                key,
+                requestedN: config.iterations,
+                maxDurationMs,
+                sampleMs: null,
+              }),
+          );
+        } finally {
+          measurer.teardown?.();
+        }
+      } catch (error) {
+        const a = assessCellBudget({
+          key,
+          requestedN: config.iterations,
+          maxDurationMs,
+          sampleMs: null,
+        });
+        a.warning = `${a.warning ?? `cell ${key} budget: cannot verify`}; estimate failed: ${errorMessage(error)}`;
+        hooks.onBudget?.(a);
+        assessments.push(a);
+      }
+      hooks.onCellState?.(key, { kind: "pending" });
+      await idle();
+    }
+  }
+  return assessments;
+}
+
+/**
  * Runs one strategy over `lengths`. This is the loop that used to live in BenchRunner
  * (`runStrategyForLengths`), with the same per-cell try/catch, so one failing cell
  * never stops the others.
@@ -148,8 +254,12 @@ export async function runStrategyCells(
 
       const { timings, truncated, budget } = await runBench(
         {
-          measure: () => { measurer.measure(config.containerWidthPx); },
-          teardown: () => { measurer.teardown?.(); },
+          measure: () => {
+            measurer.measure(config.containerWidthPx);
+          },
+          teardown: () => {
+            measurer.teardown?.();
+          },
         },
         {
           warmup: config.warmup,
@@ -159,6 +269,9 @@ export async function runStrategyCells(
           allowTruncation: config.allowTruncation,
           sampleCostMs: config.sampleCostMsByKey?.[key],
           cellKey: key,
+          onBudget: (a) => {
+            hooks.onBudget?.(a);
+          },
           onProgress: (current, total, phase) => {
             hooks.onCellState?.(key, { kind: "running", phase, progress: { current, total } });
           },
@@ -168,15 +281,30 @@ export async function runStrategyCells(
       // Full percentiles for the live UI; buildPageRunRecord applies policySummary for storage.
       const summary = summarize(timings);
       result = {
-        key, strategy: strategyName, length, setupMs, batchSize,
-        samples: timings, nSamples: timings.length, truncated, summary, error: null,
+        key,
+        strategy: strategyName,
+        length,
+        setupMs,
+        batchSize,
+        samples: timings,
+        nSamples: timings.length,
+        truncated,
+        summary,
+        error: null,
         ...(budget ? { budget } : {}),
       };
       hooks.onCellState?.(key, { kind: "done", summary, setupMs, nSamples: timings.length, truncated });
     } catch (error) {
       result = {
-        key, strategy: strategyName, length, setupMs: null, batchSize,
-        samples: [], nSamples: 0, truncated: false, summary: null,
+        key,
+        strategy: strategyName,
+        length,
+        setupMs: null,
+        batchSize,
+        samples: [],
+        nSamples: 0,
+        truncated: false,
+        summary: null,
         error: {
           name: error instanceof Error ? error.name : "Error",
           message: errorMessage(error),
@@ -192,15 +320,39 @@ export async function runStrategyCells(
   return results;
 }
 
-/** Strategy-major: every length for the first strategy, then the next strategy. */
+/**
+ * Strategy-major session. When `upfrontBudget` is true, estimates every cell
+ * before any timed samples and refuses the whole session if budget policy blocks.
+ * Otherwise each cell is assessed inside runBench immediately before its timed loop.
+ */
 export async function runSession(
   config: SessionConfig,
   hooks: SessionHooks = {},
   deps: SessionDeps = {},
 ): Promise<CellResult[]> {
+  let timedConfig = config;
+
+  if (config.upfrontBudget) {
+    const assessments = await estimateSessionBudgets(config, hooks, deps);
+    if (budgetRequiresAllowTruncation(assessments) && config.allowTruncation === false) {
+      const detail = assessments
+        .filter((a) => a.requiresAllowTruncation)
+        .map((a) => a.warning ?? a.key ?? "cell")
+        .join("; ");
+      throw new Error(`budget preflight refused before timing: ${detail}`);
+    }
+    const fromEstimate: Record<string, number> = { ...(config.sampleCostMsByKey ?? {}) };
+    for (const a of assessments) {
+      if (a.key && a.sampleMs !== null && a.sampleMs > 0 && fromEstimate[a.key] === undefined) {
+        fromEstimate[a.key] = a.sampleMs;
+      }
+    }
+    timedConfig = { ...config, sampleCostMsByKey: fromEstimate, upfrontBudget: false };
+  }
+
   const all: CellResult[] = [];
-  for (const strategyName of config.strategies) {
-    all.push(...(await runStrategyCells(strategyName, config.lengths, config, hooks, deps)));
+  for (const strategyName of timedConfig.strategies) {
+    all.push(...(await runStrategyCells(strategyName, timedConfig.lengths, timedConfig, hooks, deps)));
   }
   return all;
 }

@@ -2,7 +2,8 @@ import { describe, expect, it } from "vitest";
 import {
   assessCellBudget,
   assessPlanBudgets,
-  estimateSampleMsFromWarmup,
+  budgetRequiresAllowTruncation,
+  estimateSampleMsFromBatchWalls,
   median,
   parseSampleCostMs,
 } from "./budget";
@@ -21,15 +22,13 @@ describe("median", () => {
   });
 });
 
-describe("estimateSampleMsFromWarmup", () => {
-  it("multiplies median op time by batchSize", () => {
-    // ops at 0.27 ms → sample of 1000 ops ≈ 270 ms
-    expect(estimateSampleMsFromWarmup([0.25, 0.27, 0.29], 1000)).toBeCloseTo(270, 5);
+describe("estimateSampleMsFromBatchWalls", () => {
+  it("returns the median full-batch wall time", () => {
+    expect(estimateSampleMsFromBatchWalls([250, 270, 290])).toBe(270);
   });
 
-  it("rejects empty warmup or invalid batchSize", () => {
-    expect(() => estimateSampleMsFromWarmup([], 1000)).toThrow(/no warmup/);
-    expect(() => estimateSampleMsFromWarmup([0.1], 0)).toThrow(/batchSize/);
+  it("rejects empty input", () => {
+    expect(() => estimateSampleMsFromBatchWalls([])).toThrow(/no batch/);
   });
 });
 
@@ -41,42 +40,55 @@ describe("assessCellBudget", () => {
       maxDurationMs: 5000,
       sampleMs: 40,
     });
+    expect(a.status).toBe("ok");
     expect(a.wouldTruncate).toBe(false);
+    expect(a.requiresAllowTruncation).toBe(false);
     expect(a.fitN).toBe(125);
     expect(a.warning).toBeNull();
   });
 
   it("flags truncation when DOM-5000 samples cannot fit a 5 s budget", () => {
-    // Post-Inter smoke: ~270 ms/sample → 50 samples need ~13.5 s
     const a = assessCellBudget({
       key: "dom-5000",
       requestedN: 50,
       maxDurationMs: 5000,
       sampleMs: 270,
     });
+    expect(a.status).toBe("would_truncate");
     expect(a.wouldTruncate).toBe(true);
+    expect(a.requiresAllowTruncation).toBe(true);
     expect(a.fitN).toBe(18);
     expect(a.expectedTimedMs).toBe(13500);
     expect(a.warning).toMatch(/dom-5000/);
     expect(a.warning).toMatch(/fits only n=18/);
   });
 
-  it("uses injected timings without depending on real clocks", () => {
-    const sampleMs = estimateSampleMsFromWarmup([0.3, 0.32, 0.31], 1000);
+  it("uses injected batch walls without depending on real clocks", () => {
+    const sampleMs = estimateSampleMsFromBatchWalls([300, 310, 320]);
     const a = assessCellBudget({
       requestedN: 1000,
       maxDurationMs: 5000,
       sampleMs,
     });
-    expect(a.sampleMs).toBeCloseTo(310, 5);
+    expect(a.sampleMs).toBe(310);
     expect(a.fitN).toBe(16);
     expect(a.wouldTruncate).toBe(true);
   });
 
-  it("treats zero sample cost as always fitting", () => {
-    const a = assessCellBudget({ requestedN: 1000, maxDurationMs: 1, sampleMs: 0 });
-    expect(a.wouldTruncate).toBe(false);
-    expect(a.fitN).toBe(1000);
+  it("treats sampleMs<=0, null, or non-finite as cannot verify", () => {
+    for (const sampleMs of [0, -1, null, Number.NaN] as const) {
+      const a = assessCellBudget({
+        key: "dom-5000",
+        requestedN: 50,
+        maxDurationMs: 5000,
+        sampleMs,
+      });
+      expect(a.status).toBe("unknown");
+      expect(a.unknown).toBe(true);
+      expect(a.requiresAllowTruncation).toBe(true);
+      expect(a.fitN).toBeNull();
+      expect(a.warning).toMatch(/cannot verify/);
+    }
   });
 });
 
@@ -109,5 +121,6 @@ describe("assessPlanBudgets", () => {
       5000,
     );
     expect(results.filter((r) => r.wouldTruncate).map((r) => r.key)).toEqual(["dom-5000"]);
+    expect(budgetRequiresAllowTruncation(results)).toBe(true);
   });
 });

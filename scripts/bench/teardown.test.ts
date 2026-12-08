@@ -37,6 +37,13 @@ describe("runner-scoped pgrep args", () => {
       "--user-data-dir=/var/tmp/pretext-bench-chrome-",
     ]);
   });
+
+  it("Chrome leftover marker matches the launcher profile prefix", async () => {
+    const { CHROME_PROFILE_PREFIX } = await import("./teardown");
+    expect(CHROME_PROFILE_PREFIX).toBe("pretext-bench-chrome-");
+    // browsers.ts launches with mkdtemp(...CHROME_PROFILE_PREFIX)
+    expect(chromeBenchProfilePgrepArgs("/tmp")[2]).toContain(CHROME_PROFILE_PREFIX);
+  });
 });
 
 describe("parsePgrepResult", () => {

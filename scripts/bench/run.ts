@@ -17,7 +17,9 @@ import {
 } from "../../src/lib/bench/font";
 import {
   assessPlanBudgets,
+  budgetRequiresAllowTruncation,
   parseSampleCostMs,
+  type CellBudgetAssessment,
 } from "../../src/lib/bench/budget";
 import { CAMPAIGN_ID_RE, RUN_KINDS, type RunKind } from "../../src/lib/results/schema";
 import { evaluateAcceptance } from "../../src/lib/results/accept";
@@ -257,6 +259,29 @@ async function runPage(
   return result as Record<string, unknown>;
 }
 
+/** Estimate every planned cell before any timed samples; results are logged in Node. */
+async function estimatePageBudgets(
+  browser: WebdriverIO.Browser,
+  opts: RunOptsPage,
+): Promise<CellBudgetAssessment[]> {
+  const result = await browser.execute(async (runOpts: RunOptsPage) => {
+    const api = window.__bench;
+    if (!api) return { __error: "window.__bench missing" };
+    if (typeof api.estimateBudgets !== "function") {
+      return { __error: "window.__bench.estimateBudgets missing" };
+    }
+    try {
+      return await api.estimateBudgets(runOpts as never);
+    } catch (e: unknown) {
+      return { __error: String(e) };
+    }
+  }, opts);
+  if (result && typeof result === "object" && "__error" in (result as object)) {
+    throw new Error(String((result as { __error: string }).__error));
+  }
+  return result as CellBudgetAssessment[];
+}
+
 function packageVersion(name: string, root: string): string {
   try {
     const pkg = require(path.join(root, "node_modules", name, "package.json")) as { version?: string };
@@ -322,13 +347,16 @@ async function main(): Promise<void> {
 
 Duration budget:
   --max-duration-ms <n>     Per-cell timed-loop budget (default 60000)
-  --sample-cost-ms k=ms,... Explicit per-sample costs for preflight planning
+  --sample-cost-ms k=ms,... Explicit per-sample costs for planning
                             (e.g. dom-5000=270,canvas-5000=40). Without this,
-                            each cell estimates cost from warmup before timing.
-  --allow-truncation        Proceed when requested n cannot fit the budget.
-                            Required for kind=benchmark/calibration when a cell
-                            would truncate; smoke/exploratory allow truncation
-                            by default.
+                            the runner estimates in-browser (full-batch warmup)
+                            and logs warnings BEFORE any timed samples.
+  --allow-truncation        Proceed when requested n cannot fit, or when the
+                            sample cost cannot be verified (coarse timer / no
+                            warmup). Required for kind=benchmark/calibration;
+                            smoke/exploratory allow truncation by default.
+                            Benchmark/calibration abort the slot before timing
+                            if any planned cell would truncate or is unverified.
 
 Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
   pnpm bench:run -- --kind smoke --browsers chrome,firefox,safari \\
@@ -377,7 +405,7 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
     `seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation}`,
   );
 
-  // Static budget preflight when --sample-cost-ms is provided.
+  // Static budget preflight when --sample-cost-ms covers planned cells.
   const planKeys = lengths.flatMap((len) =>
     DEFAULT_STRATEGIES.map((strategy) => `${strategy}-${len}`),
   );
@@ -387,18 +415,20 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
   if (planWithCosts.length > 0) {
     const assessments = assessPlanBudgets(planWithCosts, iterations, maxDurationMs);
     for (const a of assessments) {
-      if (!a.wouldTruncate || !a.warning) continue;
+      if (!a.warning) continue;
       console.warn(`warn: ${a.warning}`);
-      if (!allowTruncation) {
+      if (!allowTruncation && a.requiresAllowTruncation) {
         console.error(
-          `fail: ${a.warning}; pass --allow-truncation to accept truncation, or raise --max-duration-ms`,
+          `fail: ${a.warning}; pass --allow-truncation, raise --max-duration-ms, or fix --sample-cost-ms`,
         );
         process.exit(2);
       }
     }
-  } else if (!allowTruncation) {
+  } else {
     console.log(
-      "budget: no --sample-cost-ms; each cell will estimate from warmup and refuse timing if n cannot fit",
+      allowTruncation
+        ? "budget: will estimate in-browser (full-batch warmup) and warn before timing"
+        : "budget: will estimate in-browser before timing; abort the slot if any cell cannot fit or cannot be verified",
     );
   }
 
@@ -623,7 +653,32 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
               ...(hasExplicitSampleCosts ? { sampleCostMsByKey } : {}),
               label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
             };
-            const page = await runPage(handle.browser, mainOpts);
+
+            // Estimate before any timed samples so the Node run log warns first.
+            console.log("budget: estimating cells before timing...");
+            const estimates = await estimatePageBudgets(handle.browser, mainOpts);
+            const budgetWarnings: string[] = [];
+            for (const a of estimates) {
+              if (!a.warning) continue;
+              budgetWarnings.push(a.warning);
+              console.warn(`warn: ${a.warning}`);
+            }
+            if (!allowTruncation && budgetRequiresAllowTruncation(estimates)) {
+              throw new Error(
+                `budget preflight refused before timing: ${budgetWarnings.join("; ") || "one or more cells cannot fit or cannot be verified"}`,
+              );
+            }
+            const costsForRun: Record<string, number> = { ...sampleCostMsByKey };
+            for (const a of estimates) {
+              if (a.key && a.sampleMs !== null && a.sampleMs > 0 && costsForRun[a.key] === undefined) {
+                costsForRun[a.key] = a.sampleMs;
+              }
+            }
+
+            const page = await runPage(handle.browser, {
+              ...mainOpts,
+              sampleCostMsByKey: costsForRun,
+            });
 
             const canaryEndPage = await runPage(handle.browser, {
               ...canaryOpts,
@@ -654,14 +709,6 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
 
             const browserPreexisted = false; // preflight refused if it did
             const devtools = evaluateDevtools(beforeDev, afterDev, browserPreexisted);
-
-            const budgetWarnings: string[] = [];
-            for (const cell of (page as { cells?: Array<{ budget?: { wouldTruncate?: boolean; warning?: string | null } }> }).cells ?? []) {
-              if (cell.budget?.wouldTruncate && cell.budget.warning) {
-                budgetWarnings.push(cell.budget.warning);
-                console.warn(`warn: ${cell.budget.warning}`);
-              }
-            }
 
             const notesParts = [
               `windowSize=1280x900`,

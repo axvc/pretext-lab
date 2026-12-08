@@ -22,6 +22,12 @@ import {
 import { realExec, type Exec } from "./exec";
 import { collectHostEnv, machineLabelFrom, parsePlistVersion, type HostSnapshot } from "./host-env";
 import { evaluateIdleGate, type GateResult } from "./idle-gate";
+import {
+  BENCH_PREVIEW_HOST,
+  BENCH_PREVIEW_PORT,
+  defaultPortInUse,
+  type PortProbe,
+} from "./preview";
 import type { BrowserName } from "./types";
 
 export type DriverInfo = { version: string; path: string };
@@ -64,6 +70,14 @@ export type PreflightOpts = {
   homedir?: () => string;
   /** Injected host snapshot (skips collectHostEnv when set). */
   hostSnapshot?: HostSnapshot;
+  /**
+   * Injected TCP probe: returns true when host:port is already accepting connections.
+   * Defaults to a real connect attempt.
+   */
+  portInUse?: PortProbe;
+  /** Preview port that must be free (default 4321). */
+  previewPort?: number;
+  previewHost?: string;
 };
 
 export type CheckOutcome<T = Record<string, never>> = {
@@ -320,12 +334,28 @@ export async function checkIdleGate(
   return { failures, warnings, data: { gate } };
 }
 
+export async function checkPreviewPortFree(ctx: PreflightContext): Promise<CheckOutcome> {
+  const failures: string[] = [];
+  const warnings: string[] = [];
+  const host = ctx.opts.previewHost ?? BENCH_PREVIEW_HOST;
+  const port = ctx.opts.previewPort ?? BENCH_PREVIEW_PORT;
+  const probe = ctx.opts.portInUse ?? defaultPortInUse;
+  const inUse = await probe(host, port);
+  if (inUse) {
+    failures.push(
+      `preview port ${host}:${port} is already in use; stop the other process (e.g. \`astro preview stop\`) before bench:run`,
+    );
+  }
+  return { failures, warnings, data: {} };
+}
+
 type CheckFn = (ctx: PreflightContext) => Promise<CheckOutcome<Record<string, unknown>>>;
 
 const CHECKS: Array<{ name: string; run: CheckFn }> = [
   { name: "platform", run: checkPlatform },
   { name: "git", run: checkGitClean },
   { name: "build-marker", run: checkBuildMarker as CheckFn },
+  { name: "preview-port", run: checkPreviewPortFree },
   { name: "no-running-browsers", run: checkNoRunningBrowsers },
   { name: "browser-versions", run: checkBrowserVersions as CheckFn },
   { name: "drivers", run: checkDrivers as CheckFn },

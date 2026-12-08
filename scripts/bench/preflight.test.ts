@@ -127,6 +127,7 @@ async function run(
     hostSnapshot?: HostSnapshot;
     chromedriver?: string;
     geckodriver?: string;
+    portInUse?: (host: string, port: number) => Promise<boolean>;
   } = {},
 ) {
   return runPreflight({
@@ -146,6 +147,8 @@ async function run(
     hostSnapshot: opts.hostSnapshot ?? quietHost(),
     chromedriver: opts.chromedriver,
     geckodriver: opts.geckodriver,
+    // Default free so Linux CI does not depend on a real bind of 4321.
+    portInUse: opts.portInUse ?? (async () => false),
   });
 }
 
@@ -262,5 +265,23 @@ describe("runPreflight (injected darwin)", () => {
     });
     expect(result.warnings.some((w) => /allow-non-mac/i.test(w))).toBe(true);
     expect(result.failures.some((f) => /not darwin/i.test(f))).toBe(false);
+  });
+
+  it("refuses when the preview port is already in use", async () => {
+    const result = await run(harness(), {
+      browsers: ["chrome"],
+      portInUse: async () => true,
+    });
+    expect(result.ok).toBe(false);
+    expect(result.failures.some((f) => /preview port.*already in use/i.test(f))).toBe(true);
+  });
+
+  it("passes the preview-port check when the injected probe reports free", async () => {
+    const result = await run(harness(), {
+      browsers: ["chrome"],
+      portInUse: async () => false,
+    });
+    expect(result.failures.some((f) => /preview port/i.test(f))).toBe(false);
+    expect(result.ok).toBe(true);
   });
 });

@@ -27,7 +27,7 @@ pnpm results:log
 # then open a PR that commits promoted results — never raw spike JSON
 ```
 
-`pnpm bench:preview` serves `dist-bench` on `127.0.0.1:4321`. The runner starts preview itself; you usually do not need this by hand.
+`pnpm bench:preview` serves `dist-bench` on `127.0.0.1:4321` with `--strictPort` (a busy port fails fast instead of falling through). The runner starts preview itself, pipes stderr, aborts if the process exits, and checks that the served `/bench-build.json` matches the local `dist-bench` marker before any browser launches. Preflight also refuses when port 4321 is already in use. You usually do not need to start preview by hand; if a stale server is left over, stop it (`astro preview stop` or free the port) before `bench:run`.
 
 ## Idle windows
 

@@ -28,11 +28,17 @@ import { sleep, withDeadline } from "./deadline";
 import { realExec } from "./exec";
 import { collectHostEnv, type HostSnapshot } from "./host-env";
 import { evaluateIdleGate } from "./idle-gate";
+import {
+  BENCH_PREVIEW_HOST,
+  BENCH_PREVIEW_ORIGIN,
+  BENCH_PREVIEW_PORT,
+  verifyServedBuildMarker,
+} from "./preview";
 import { runPreflight } from "./preflight";
 import type { BrowserName } from "./types";
 
 const require = createRequire(import.meta.url);
-const SITE_URL = "http://127.0.0.1:4321/";
+const SITE_URL = `${BENCH_PREVIEW_ORIGIN}/`;
 
 type RunOptsPage = {
   lengths: number[];
@@ -67,9 +73,16 @@ function parseNumberList(raw: string | undefined, fallback: number[]): number[] 
   });
 }
 
-async function waitHttpOk(url: string, deadlineMs: number): Promise<void> {
+async function waitHttpOk(
+  url: string,
+  deadlineMs: number,
+  isAlive: () => boolean,
+): Promise<void> {
   const start = Date.now();
   while (Date.now() - start < deadlineMs) {
+    if (!isAlive()) {
+      throw new Error("preview server exited (port busy?)");
+    }
     try {
       const res = await fetch(url);
       if (res.ok) return;
@@ -81,19 +94,75 @@ async function waitHttpOk(url: string, deadlineMs: number): Promise<void> {
   throw new Error(`HTTP ${url} not ready within ${deadlineMs}ms`);
 }
 
-async function startPreview(root: string): Promise<ChildProcess> {
+type PreviewHandle = {
+  child: ChildProcess;
+  /** False once the child has exited. */
+  alive: () => boolean;
+  /** Rejects if/when the child exits (with a clear message). */
+  exited: Promise<never>;
+};
+
+async function startPreview(root: string): Promise<PreviewHandle> {
   const child = spawn(
     "pnpm",
-    ["exec", "astro", "preview", "--host", "127.0.0.1", "--port", "4321"],
+    [
+      "exec",
+      "astro",
+      "preview",
+      "--host",
+      BENCH_PREVIEW_HOST,
+      "--port",
+      String(BENCH_PREVIEW_PORT),
+      "--strictPort",
+    ],
     {
       cwd: root,
       env: { ...process.env, BENCH_BUILD: "1" },
-      stdio: "ignore",
+      stdio: ["ignore", "ignore", "pipe"],
       shell: false,
     },
   );
   trackPid(child.pid);
-  return child;
+
+  let alive = true;
+  let exitDetail = "preview server exited (port busy?)";
+  const stderrChunks: string[] = [];
+  child.stderr?.setEncoding("utf8");
+  child.stderr?.on("data", (chunk: string) => {
+    stderrChunks.push(chunk);
+    // Surface startup diagnostics immediately.
+    process.stderr.write(chunk);
+  });
+
+  const exited: Promise<never> = new Promise((_, reject) => {
+    child.on("error", (error) => {
+      alive = false;
+      exitDetail = `preview server failed to start: ${error.message}`;
+      reject(new Error(exitDetail));
+    });
+    child.on("exit", (code, signal) => {
+      alive = false;
+      const tail = stderrChunks.join("").trim();
+      const why =
+        code !== null
+          ? `exit code ${code}`
+          : signal
+            ? `signal ${signal}`
+            : "unknown reason";
+      exitDetail = tail
+        ? `preview server exited (${why}): ${tail.split("\n").slice(-5).join(" | ")}`
+        : `preview server exited (port busy?) (${why})`;
+      reject(new Error(exitDetail));
+    });
+  });
+  // Avoid unhandled rejection if nobody awaits exited yet.
+  exited.catch(() => undefined);
+
+  return {
+    child,
+    alive: () => alive,
+    exited,
+  };
 }
 
 function stopChild(child: ChildProcess | undefined): void {
@@ -276,7 +345,7 @@ async function main(): Promise<void> {
     trackPid(caffeinate.pid);
   }
 
-  let preview: ChildProcess | undefined;
+  let preview: PreviewHandle | undefined;
   let exitCode = 0;
   const handles: BrowserHandle[] = [];
 
@@ -288,7 +357,7 @@ async function main(): Promise<void> {
         /* ignore */
       }
     }
-    stopChild(preview);
+    stopChild(preview?.child);
     stopChild(caffeinate);
     await killTrackedProcesses();
   };
@@ -305,8 +374,20 @@ async function main(): Promise<void> {
 
   try {
     preview = await startPreview(root);
-    const experimentUrl = `http://127.0.0.1:4321/experiments/${experiment}`;
-    await waitHttpOk(experimentUrl, 30_000);
+    const experimentUrl = `${BENCH_PREVIEW_ORIGIN}/experiments/${experiment}`;
+    await Promise.race([
+      waitHttpOk(experimentUrl, 30_000, () => preview!.alive()),
+      preview.exited,
+    ]);
+
+    const markerCheck = await verifyServedBuildMarker({
+      origin: BENCH_PREVIEW_ORIGIN,
+      local: buildMarker,
+    });
+    if (!markerCheck.ok) {
+      throw new Error(`preview build marker mismatch: ${markerCheck.reason}`);
+    }
+    console.log(`preview ok on ${BENCH_PREVIEW_ORIGIN} (gitSha ${buildMarker.gitSha.slice(0, 7)})`);
 
     const slots = planCampaign(browsers, repeats, seed);
     const manifest: Manifest = createManifest({
@@ -345,7 +426,11 @@ async function main(): Promise<void> {
       status: string;
     }> = [];
 
+    const runSlots = async () => {
     for (let i = 0; i < manifest.slots.length; i++) {
+      if (!preview!.alive()) {
+        throw new Error("preview server exited (port busy?)");
+      }
       const slot = manifest.slots[i]!;
       console.log(`\n--- slot ${i + 1}/${manifest.slots.length}: ${slot.browser} repeat ${slot.repeat} ---`);
 
@@ -577,6 +662,9 @@ async function main(): Promise<void> {
         await sleep(betweenRunsMs);
       }
     }
+    };
+
+    await Promise.race([runSlots(), preview.exited]);
 
     console.log("\n=== campaign summary ===");
     console.log(

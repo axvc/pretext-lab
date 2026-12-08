@@ -11,5 +11,7 @@ export default defineConfig({
   integrations: [react(), mdx()],
   vite: {
     plugins: [tailwindcss()],
+    // Bench preview must not silently fall through to another port when 4321 is busy.
+    ...(benchBuild ? { preview: { strictPort: true } } : {}),
   },
 });

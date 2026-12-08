@@ -21,7 +21,7 @@ benchmark pipeline before using it for broader comparisons.
 
 - Text lengths: 10, 100, 1000, and 5000 characters from a deterministic lorem fixture.
 - Width: 600px.
-- Font: `16px "Inter"`. The page does not load Inter, so the browser uses an installed copy of Inter if the machine has one and a fallback font otherwise. Which one applied on the test machine was not recorded.
+- Font: `16px "Inter"`. Note added December 2026: during the May 2026 runs the site loaded Inter from Google Fonts (variable build), so the measured text most likely used Inter. This is supported by repository history and by Firefox DOM timings that match Inter, not the fallback font. Which font file was used was not recorded in the run records. From December 2026 the lab self-hosts Inter 4.1 and records font resolution in every run; see the methodology page.
 - Line height: CSS `1.5` for DOM (24px at this font size), a fixed `24px` for Canvas and Pretext.
 - Warmup: 500 untimed calls per cell.
 - Timed samples: up to 1000 per cell. Each sample is the mean time per call over one batch of 1000 calls. The runner stops starting new batches once 5000 ms of timed work has passed, so a cell can end with fewer than 1000 samples.

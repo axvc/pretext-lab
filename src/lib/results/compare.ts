@@ -12,6 +12,8 @@ export function envDiff(a: RunRecord, b: RunRecord): string[] {
     buildMode: r.build.buildMode,
     pretext: r.build.pretextVersion,
     fontResolved: String(r.host.font?.resolved ?? "unknown"),
+    fontVersion: r.host.font?.version ?? "unknown",
+    fontSha256: r.host.font?.sha256 ?? "unknown",
     config: JSON.stringify({
       w: r.page.config.widthPx, f: r.page.config.font, wu: r.page.config.warmup,
       it: r.page.config.iterations, b: r.page.config.batchSize,

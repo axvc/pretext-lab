@@ -7,7 +7,11 @@ const fakeRecord = { schemaVersion: 1, experiment: "t", cells: [] } as unknown a
 function setup(run?: BenchAdapter["run"]) {
   const target: { __bench?: BenchApi } = {};
   const api = installBenchApi(
-    { experiment: "t", run: run ?? (async () => fakeRecord) },
+    {
+      experiment: "t",
+      run: run ?? (async () => fakeRecord),
+      probeTextWidths: async () => ({ dom: 100, canvas: 100, serif: 80, sans: 90, delta: 0 }),
+    },
     target,
   );
   return { target, api };

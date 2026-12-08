@@ -11,6 +11,7 @@ import {
   INTER_FONT_VERSION,
   benchFontHostFields,
   ensureBenchFont,
+  normalizeFontFamily,
 } from "./font";
 
 describe("self-hosted Inter constants", () => {
@@ -32,6 +33,11 @@ describe("self-hosted Inter constants", () => {
       sha256: INTER_FONT_SHA256,
       widths,
     });
+  });
+
+  it("normalizes quoted font-family tokens", () => {
+    expect(normalizeFontFamily('"Inter"')).toBe("Inter");
+    expect(normalizeFontFamily("Inter")).toBe("Inter");
   });
 });
 

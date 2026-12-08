@@ -57,7 +57,7 @@ The runner pins `webdriverio@10.2.0`. v10 removed `browser.executeAsync`; long p
 
 ## Font gate
 
-Bench and experiment pages load a self-hosted static Inter Regular (rsms/inter 4.1, SHA pinned in `src/lib/bench/font.ts`). Before timing, the page harness awaits `document.fonts.load(BENCH_FONT, sample)` and requires `document.fonts.check` to pass; otherwise the run is font-unresolved. The Mac runner also probes canvas widths and writes structured `host.font` (`requested`, `resolved`, `source`, `version`, `sha256`, `widths`). For `kind=benchmark`, `font.resolved !== true` fails `evaluateAcceptance` / `results:check` with no notes bypass.
+Bench and experiment pages load a self-hosted static Inter Regular (rsms/inter 4.1, SHA pinned in `src/lib/bench/font.ts`). Before timing, the page harness awaits `document.fonts.load(BENCH_FONT, sample)` and verifies resolution with a canvas width probe (Inter must differ from serif/sans/mono); `document.fonts.check` alone is not enough. Otherwise the run is font-unresolved. The Mac runner writes structured `host.font` (`requested`, `resolved`, `source`, `version`, `sha256`, `widths`). For `kind=benchmark`, `font.resolved !== true` fails `evaluateAcceptance` / `results:check` with no notes bypass. Calibration keeps the older notes-based warning/fail path. When `font.sha256` is present it must match the pinned constant.
 
 ## Headed only for publication
 

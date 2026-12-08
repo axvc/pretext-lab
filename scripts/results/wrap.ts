@@ -2,11 +2,6 @@ import { execFileSync } from "node:child_process";
 import { readFileSync } from "node:fs";
 import path from "node:path";
 import { parseArgs } from "node:util";
-import {
-  INTER_FONT_SHA256,
-  INTER_FONT_SOURCE,
-  INTER_FONT_VERSION,
-} from "../../src/lib/bench/font";
 import { RUN_KINDS, parsePageRunRecord, type RunKind } from "../../src/lib/results/schema";
 import { wrapPageRecord } from "../../src/lib/results/store";
 import { resolveWrapGitSha } from "./git-sha";
@@ -75,18 +70,13 @@ try {
       },
       devtools: values.devtools as "closed",
       idleGate: { status: values["idle-gate"] as "passed", rules: [] },
+      // Only requested/resolved here. source/version/sha256 stay unset unless the
+      // record itself proves them (e.g. runner probe widths); do not stamp from checkout.
       ...(values["font-resolved"]
         ? {
             font: {
               requested: "Inter",
               resolved: values["font-resolved"] === "true",
-              ...(values["font-resolved"] === "true"
-                ? {
-                    source: INTER_FONT_SOURCE,
-                    version: INTER_FONT_VERSION,
-                    sha256: INTER_FONT_SHA256,
-                  }
-                : {}),
             },
           }
         : {}),

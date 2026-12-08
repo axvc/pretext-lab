@@ -36,6 +36,10 @@ describe("compareSets", () => {
     const a = runWith(1);
     const b = runWith(0.5, (r) => { r.host.machine.label = "MacBook"; });
     expect(envDiff(a, b)).toEqual(["machine: Mac mini M4 vs MacBook"]);
+    const sha = runWith(1, (r) => {
+      r.host.font = { ...(r.host.font ?? { requested: "Inter", resolved: true }), sha256: "deadbeef" };
+    });
+    expect(envDiff(a, sha).some((line) => line.startsWith("fontSha256:"))).toBe(true);
     const refused = compareSets([a], [b]);
     expect(refused.refused).toBe(true);
     expect(refused.rows).toEqual([]);

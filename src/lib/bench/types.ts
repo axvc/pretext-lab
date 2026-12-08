@@ -40,6 +40,11 @@ export type BenchOpts = {
    * stop can resolve the page script before the driver times out.
    */
   yieldBetweenSamples?: boolean;
+  /**
+   * Absolute wall-clock stop checked before each timed sample (bulk AXV-758).
+   * Includes time spent in afterSample / yield. Ordinary maxDurationMs does not.
+   */
+  shouldStopWall?: () => boolean;
 };
 
 export type BenchSpec = {

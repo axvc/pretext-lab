@@ -225,10 +225,48 @@ describe("runBulkSession", () => {
       { ...deps, strategies, now: () => clock },
     );
     const cell = results[0]!;
-    // Per iteration: 10 s measure + 10 s restore. Second sample starts at 20 s,
-    // finishes at 40 s; third is refused. afterSample is what pushes past 30 s.
+    // Establish 10 s, then sample 10 s + restore 10 s → wall 30 s. Next sample refused.
     expect(cell.didNotConverge).toBe(true);
-    expect(cell.nSamples).toBe(2);
+    expect(cell.nSamples).toBe(1);
+  });
+
+  it("does not truncate on yield/restore when timed samples fit the duration budget", async () => {
+    let clock = 0;
+    const strategies = {
+      ...fakeMap,
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: (widthPx: number) => {
+            // Timed 480 sample: 2 ms. Restore / establish 600: 20 ms wall, not timed budget.
+            clock += widthPx === 480 ? 2 : 20;
+            return texts.map(() => 1);
+          },
+        }),
+      },
+    };
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [100],
+        scenarios: ["re-layout"],
+        strategies: ["canvas"],
+        warmup: 0,
+        iterations: 50,
+        maxDurationMs: 200,
+        sampleCostMsByKey: { "canvas-re-layout-n100": 2 },
+      },
+      {},
+      { ...deps, strategies, now: () => clock },
+    );
+    const cell = results[0]!;
+    // 50 × 2 ms timed = 100 ms fits the 200 ms budget. Restore wall is much larger
+    // and would have truncated if maxDurationMs still used wall-including-restore.
+    expect(cell.truncated).toBe(false);
+    expect(cell.didNotConverge).toBe(false);
+    expect(cell.nSamples).toBe(50);
+    expect(cell.totalTimedMs).toBe(100);
+    expect(clock).toBeGreaterThan(200);
   });
 
   it("short-budget smoke truncation is not didNotConverge", async () => {

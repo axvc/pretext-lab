@@ -917,11 +917,10 @@ async function runOneBulkCell(
       return emitNonConvergence({});
     }
 
-    // Remaining cell wall becomes the timed-loop budget so new samples are not
-    // started after the 30 s window is already gone.
-    const remainingMs = Math.max(0, BULK_NON_CONVERGENCE_MS - cellWallElapsed());
-    const maxDurationMs = Math.min(plannedMaxDurationMs, remainingMs);
-    if (maxDurationMs <= 0) {
+    // Ordinary timed-loop budget stays the planned duration (e.g. 5 s floor).
+    // Yield and afterSample restore must not spend that budget; the 30 s wall
+    // stop below still includes them so new samples are not started after 30 s.
+    if (cellWallElapsed() >= BULK_NON_CONVERGENCE_MS) {
       return emitNonConvergence({});
     }
 
@@ -937,13 +936,14 @@ async function runOneBulkCell(
         warmup: 0, // already warmed during estimate
         iterations: targetN,
         batchSize: BULK_BATCH_SIZE,
-        maxDurationMs,
+        maxDurationMs: plannedMaxDurationMs,
         allowTruncation: true, // already assessed above / in preflight
         sampleCostMs: estimatedPassMs ?? undefined,
         cellKey: key,
         now,
         // Macrotask yield so a 30 s stop can resolve before WebDriver times out.
         yieldBetweenSamples: true,
+        shouldStopWall: () => cellWallElapsed() >= BULK_NON_CONVERGENCE_MS,
         onProgress: (current, total, phase) => {
           hooks.onCellState?.(key, {
             kind: "running",

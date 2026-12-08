@@ -191,8 +191,9 @@ export type BulkSessionConfig = {
    */
   preflightMeasuredWallMsByKey?: Record<string, number>;
   /**
-   * Cell keys that hit the 30 s stop during preflight (including establish-only
-   * with no pass cost). Soft-pathed when allowTruncation is false.
+   * Cell keys whose preflight measurement wall already reached 30 s
+   * (including establish-only with no pass cost). Soft-pathed when
+   * allowTruncation is false. Not set for would-truncate-only budgets.
    */
   preflightNonConvergenceKeys?: ReadonlySet<string>;
 };
@@ -477,7 +478,10 @@ export type BulkBudgetPreflight = {
    * actually measured (not caller-supplied sampleCostMsByKey).
    */
   measuredWallMsByKey: Record<string, number>;
-  /** Keys that hit the 30 s stop during preflight (soft-path non-convergence). */
+  /**
+   * Keys whose preflight measurement wall already reached 30 s (or one pass
+   * was already ≥ 30 s). Not keys that merely would truncate a requested n.
+   */
   nonConvergenceKeys: Set<string>;
 };
 
@@ -519,7 +523,9 @@ async function runBulkBudgetPreflight(
             maxDurationMs: plan.maxDurationMs,
             sampleMs: explicit,
           });
-          if (isBulkNonConvergenceBudget(a)) {
+          // Only a single pass already ≥ 30 s is immediate non-convergence here.
+          // wouldTruncate alone is not: allowTruncation true still times until the wall.
+          if (explicit >= BULK_NON_CONVERGENCE_MS) {
             nonConvergenceKeys.add(key);
           }
           hooks.onBudget?.(a);
@@ -568,6 +574,8 @@ async function runBulkBudgetPreflight(
             maxDurationMs: plan.maxDurationMs,
             sampleMs: estimatedPassMs,
           });
+          // Wall (or single pass) already hit 30 s during preflight. Do not add
+          // keys merely because requested n would truncate under a 30 s budget.
           if (estimate.abortedForNonConvergence || measuredWallMs >= BULK_NON_CONVERGENCE_MS) {
             nonConvergenceKeys.add(key);
             a.warning =
@@ -583,8 +591,6 @@ async function runBulkBudgetPreflight(
               a.wouldTruncate = true;
               a.status = "would_truncate";
             }
-          } else if (isBulkNonConvergenceBudget(a)) {
-            nonConvergenceKeys.add(key);
           }
           hooks.onBudget?.(a);
           assessments.push(a);

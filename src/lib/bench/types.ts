@@ -38,7 +38,17 @@ export type BenchOpts = {
 
 export type BenchSpec = {
   setup?: () => void | Promise<void>;
-  measure: () => void | Promise<void>;
+  /**
+   * Timed work for one op. May return a number folded into the DCE sink
+   * (e.g. sum of measured heights) so the engine cannot eliminate the work.
+   */
+  measure: () => number | void | Promise<number | void>;
+  /**
+   * Runs after each timed sample (and after each warmup/estimate batch),
+   * outside the sample timer. Used by bulk re-layout to restore width to 600
+   * without charging the 480→600 reset to the sample.
+   */
+  afterSample?: () => void | Promise<void>;
   teardown?: () => void | Promise<void>;
 };
 

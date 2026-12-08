@@ -105,3 +105,42 @@ DevTools closed/open is a **heuristic** (outer−inner window deltas before and 
 - Driver binaries or Firefox profile directories
 
 Percentile policy lives in `src/lib/results/policy.ts`: p95 only at n≥100, p99 only at n≥500, truncated cells get p50 only. Run records must not store disallowed percentiles (`policySummary` at creation; Zod refinement on parse). Do not duplicate those constants.
+
+## Bulk mode (Exp 02 harness)
+
+The single-text Strategy (`prepareForText` → `measure`) stays as it is for Exp 01. Bulk uses a separate interface:
+
+```ts
+prepareForTexts(texts: string[]) → { prepareMs, measureAll(widthPx): number[] }
+```
+
+Four series: `dom-batched`, `dom-thrashed`, `canvas`, `pretext`. Current implementations under `src/lib/bench/strategies/bulk-*.ts` are placeholders for AXV-523 / AXV-524 / AXV-525.
+
+### Parameters
+
+| Parameter | Meaning |
+| --- | --- |
+| `N` (`paragraphCounts`) | Distinct warm paragraphs from `bulkFixture` (deterministic by seed; vocabulary pinned to max N by default) |
+| `scenario` | `first-render` or `re-layout` (see below) |
+| `strategy` | One of the four series |
+| `width` / `reLayoutWidthPx` | Defaults 600 / 480 |
+
+### Scenarios
+
+- **first-render.** `prepareForTexts` runs once per cell, outside the timed loop, and is recorded in `prepareMs`. Each timed sample is `measureAll(600)` on that prepared (warm) state. The AXV-526 phrase "prepare and measure" maps to `prepareMs` plus the timed measure. Amortized cost per paragraph is computed later as `(prepareMs + p50) / N`.
+- **re-layout.** State starts at 600px. Each timed sample is only `measureAll(480)` (one 600→480 change and the height reads). Restoring width to 600 happens outside the sample timer via `afterSample`, so the 480→600 reset is not charged to the sample.
+
+### Sampling
+
+- `batchSize` is always `1` (one sample = one pass over N paragraphs).
+- Target depth comes from `chooseBulkSamplingTier(estimatedPassMs, budgetMs)` in `src/lib/bench/bulk-sampling.ts`: prefer ≥500 passes (p50/p95/p99) when they fit; else ≥100 (p50/p95); else whatever fits the budget. The tier is chosen from measured pass cost and budget, not from N alone.
+- Omit `iterations` / `maxDurationMs` on `runBulk` / `?auto=1&mode=bulk` so `planBulkSampling` decides. Passing them overrides the tier plan (recorded as `samplingTier: overridden:…`).
+- `resolveBulkDurationBudget` raises `maxDurationMs` from N and estimated cost so large N is not clipped by the Exp 01 5 s default. AXV-757 warn / refuse still applies: when `allowTruncation: false`, the harness estimates every cell first and refuses before any timed sample. The `/bench/bulk` page defaults `allowTruncation` to `true` for smoke; Mac benchmark campaigns must pass `false`.
+
+### Per-cell output
+
+Each cell reports `n` (`nSamples` / `summary.n`), `prepareMs`, `totalTimedMs`, `perParagraphMs` (`p50 / N`), and **within-cell drift** `(max - min) / p50`. That drift is not Exp 01 canary drift and not the cross-run coefficient of variation used for the ±15% acceptance check in AXV-526.
+
+### Automation
+
+Internal page: `/bench/bulk`. Drive with `window.__bench.runBulk({ paragraphCounts, scenarios, strategies, ... })` or `?auto=1&mode=bulk&n=10&scenarios=first-render,re-layout&...`. Budget preflight: `estimateBudgets` / `estimateBulkBudgets` (bulk cell keys). Exp 01 `window.__bench.run` is unchanged.

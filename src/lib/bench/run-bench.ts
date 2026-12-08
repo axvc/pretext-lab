@@ -62,6 +62,8 @@ export async function runBench(
         sink += Number(await spec.measure()) | 0;
       }
       const elapsed = now() - w0;
+      // afterSample is outside the wall sample (e.g. bulk re-layout width restore).
+      await spec.afterSample?.();
       if (n === batchSize) measuredBatchWallMs.push(elapsed);
       warmed += n;
       if (onProgress) {
@@ -82,6 +84,7 @@ export async function runBench(
           sink += Number(await spec.measure()) | 0;
         }
         measuredBatchWallMs.push(now() - w0);
+        await spec.afterSample?.();
       }
     }
 
@@ -123,6 +126,8 @@ export async function runBench(
         sink += Number(await spec.measure()) | 0;
       }
       timings.push((now() - t0) / batchSize);
+      // Restore / cleanup after the sample timer stops.
+      await spec.afterSample?.();
       const tNow = now();
       if (onProgress && tNow - lastProgress > 100) {
         lastProgress = tNow;

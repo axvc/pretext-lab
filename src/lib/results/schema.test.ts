@@ -13,6 +13,27 @@ describe("PageRunRecord schema", () => {
     expect(parsePageRunRecord(pageRecord()).ok).toBe(true);
   });
 
+  it("accepts bulk series names and first-render / re-layout scenarios", () => {
+    const page = pageRecord();
+    page.cells[0] = {
+      ...page.cells[0]!,
+      key: "dom-batched-first-render-n10",
+      strategy: "dom-batched" as never,
+      scenario: "first-render",
+      batchSize: 1,
+      input: { fixtureId: page.fixtures[0]!.id },
+      setupMs: 1,
+      samples: page.cells[0]!.samples,
+      nSamples: page.cells[0]!.nSamples,
+      prepareMs: 1,
+      perParagraphMs: 0.01,
+      totalTimedMs: 10,
+      drift: 0.1,
+    } as never;
+    page.config.strategyOrder = ["dom-batched"] as never;
+    expect(parsePageRunRecord(page).ok).toBe(true);
+  });
+
   it("rejects nSamples that disagrees with samples", () => {
     const page = pageRecord();
     page.cells[0]!.nSamples = 3;

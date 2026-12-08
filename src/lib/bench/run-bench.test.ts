@@ -111,6 +111,33 @@ describe("runBench (spec form)", () => {
     expect(teardownCalls).toBe(1);
     expect(result.timings.length).toBeLessThan(1000);
   });
+
+  it("runs afterSample outside each timed sample", async () => {
+    const order: string[] = [];
+    let clock = 0;
+    await runBench(
+      {
+        measure: () => {
+          order.push("measure");
+          clock += 10;
+          return 1;
+        },
+        afterSample: () => {
+          order.push("after");
+          clock += 100; // would inflate timings if included
+        },
+      },
+      {
+        warmup: 0,
+        iterations: 3,
+        batchSize: 1,
+        maxDurationMs: 5000,
+        sampleCostMs: 1,
+        now: () => clock,
+      },
+    );
+    expect(order).toEqual(["measure", "after", "measure", "after", "measure", "after"]);
+  });
 });
 
 describe("runBench (batched timing)", () => {

@@ -1,5 +1,8 @@
 import type { CellBudgetAssessment } from "./budget";
+import type { BulkPageRunRecord } from "./bulk-session";
 import type { PageRunRecord } from "./record";
+import type { BulkScenario, BulkStrategyName } from "./strategies/bulk-types";
+import { BULK_SCENARIOS, BULK_STRATEGY_NAMES } from "./strategies/bulk-types";
 import type { StrategyName } from "./strategies/types";
 
 declare global {
@@ -32,6 +35,30 @@ export type RunOpts = {
   upfrontBudget?: boolean;
 };
 
+/** Bulk harness opts (Exp 02). Exposed on the same window.__bench API. */
+export type BulkRunOpts = {
+  /** Paragraph counts N. Default [10]. */
+  paragraphCounts?: number[];
+  scenarios?: BulkScenario[];
+  strategies?: BulkStrategyName[];
+  widthPx?: number;
+  reLayoutWidthPx?: number;
+  warmup?: number;
+  /** Override tier-chosen iterations. Omit to let planBulkSampling decide. */
+  iterations?: number;
+  /** Override duration budget. Omit to let resolveBulkDurationBudget decide. */
+  maxDurationMs?: number;
+  cooldownMs?: number;
+  font?: string;
+  label?: string;
+  seed?: number;
+  /** Pin vocabulary across an N-sweep. Default: sized for max N in the run. */
+  vocabularySize?: number;
+  allowTruncation?: boolean;
+  sampleCostMsByKey?: Record<string, number>;
+  upfrontBudget?: boolean;
+};
+
 export type BenchStatus = "idle" | "running" | "done" | "error";
 
 export type BenchProgress = { done: number; total: number; current: string | null };
@@ -49,16 +76,26 @@ export type BenchApi = {
   experiment: string;
   readonly status: BenchStatus;
   readonly progress: BenchProgress;
-  readonly result: PageRunRecord | null;
+  readonly result: PageRunRecord | BulkPageRunRecord | null;
   /** Starts a run through the same code path as the UI button. Throws if a run is in progress. */
   run(opts?: RunOpts): Promise<PageRunRecord>;
   /**
+   * Bulk harness run (Exp 02). Throws if this page did not install a bulk adapter.
+   * Mac runner can drive bulk without a public Exp 02 article page.
+   */
+  runBulk(opts?: BulkRunOpts): Promise<BulkPageRunRecord>;
+  /**
    * Estimate every planned cell's sample cost without timed samples.
    * Used by the Mac runner so Node can log budget warnings before any timing.
+   * On `/bench/bulk` this runs the bulk estimator (bulk cell keys).
    */
   estimateBudgets(opts?: RunOpts): Promise<CellBudgetAssessment[]>;
+  /**
+   * Bulk budget estimate with BulkRunOpts. Throws if this page did not install a bulk adapter.
+   */
+  estimateBulkBudgets(opts?: BulkRunOpts): Promise<CellBudgetAssessment[]>;
   /** Resolves with the next finished record (or the last one if already done). Rejects on a failed run. */
-  whenDone(): Promise<PageRunRecord>;
+  whenDone(): Promise<PageRunRecord | BulkPageRunRecord>;
   /**
    * After the font gate, measure a sample via the real DOM and canvas bench paths.
    * Used by e2e parity checks. Throws `font-unresolved` when the face did not resolve.
@@ -71,6 +108,11 @@ export type BenchAdapter = {
   run(opts: RunOpts, signals: { onProgress: (progress: BenchProgress) => void }): Promise<PageRunRecord>;
   estimateBudgets(opts?: RunOpts): Promise<CellBudgetAssessment[]>;
   probeTextWidths(sample?: string): Promise<TextWidthParity>;
+  runBulk?: (
+    opts: BulkRunOpts,
+    signals: { onProgress: (progress: BenchProgress) => void },
+  ) => Promise<BulkPageRunRecord>;
+  estimateBulkBudgets?: (opts?: BulkRunOpts) => Promise<CellBudgetAssessment[]>;
 };
 
 export function installBenchApi(
@@ -79,9 +121,37 @@ export function installBenchApi(
 ): BenchApi {
   let status: BenchStatus = "idle";
   let progress: BenchProgress = { done: 0, total: 0, current: null };
-  let result: PageRunRecord | null = null;
+  let result: PageRunRecord | BulkPageRunRecord | null = null;
   let lastError: unknown = null;
-  let waiters: Array<{ resolve: (r: PageRunRecord) => void; reject: (e: unknown) => void }> = [];
+  let waiters: Array<{
+    resolve: (r: PageRunRecord | BulkPageRunRecord) => void;
+    reject: (e: unknown) => void;
+  }> = [];
+
+  async function runExclusive<T extends PageRunRecord | BulkPageRunRecord>(
+    work: () => Promise<T>,
+  ): Promise<T> {
+    if (status === "running") throw new Error("bench: a run is already in progress");
+    status = "running";
+    progress = { done: 0, total: 0, current: null };
+    lastError = null;
+    try {
+      const record = await work();
+      result = record;
+      status = "done";
+      const pending = waiters;
+      waiters = [];
+      for (const w of pending) w.resolve(record);
+      return record;
+    } catch (error) {
+      status = "error";
+      lastError = error;
+      const pending = waiters;
+      waiters = [];
+      for (const w of pending) w.reject(error);
+      throw error;
+    }
+  }
 
   const api: BenchApi = {
     schemaVersion: 1,
@@ -90,36 +160,30 @@ export function installBenchApi(
     get progress() { return progress; },
     get result() { return result; },
     async run(opts = {}) {
-      if (status === "running") throw new Error("bench: a run is already in progress");
-      status = "running";
-      progress = { done: 0, total: 0, current: null };
-      lastError = null;
-      try {
-        const record = await adapter.run(opts, { onProgress: (p) => { progress = p; } });
-        result = record;
-        status = "done";
-        const pending = waiters;
-        waiters = [];
-        for (const w of pending) w.resolve(record);
-        return record;
-      } catch (error) {
-        status = "error";
-        lastError = error;
-        const pending = waiters;
-        waiters = [];
-        for (const w of pending) w.reject(error);
-        throw error;
+      return runExclusive(() => adapter.run(opts, { onProgress: (p) => { progress = p; } }));
+    },
+    async runBulk(opts = {}) {
+      if (!adapter.runBulk) {
+        throw new Error("bench: runBulk is not available on this page");
       }
+      const runBulk = adapter.runBulk;
+      return runExclusive(() => runBulk(opts, { onProgress: (p) => { progress = p; } }));
     },
     whenDone() {
       if (status === "done" && result) return Promise.resolve(result);
       if (status === "error") return Promise.reject(lastError);
-      return new Promise<PageRunRecord>((resolve, reject) => {
+      return new Promise<PageRunRecord | BulkPageRunRecord>((resolve, reject) => {
         waiters.push({ resolve, reject });
       });
     },
     estimateBudgets(opts = {}) {
       return adapter.estimateBudgets(opts);
+    },
+    estimateBulkBudgets(opts = {}) {
+      if (!adapter.estimateBulkBudgets) {
+        throw new Error("bench: estimateBulkBudgets is not available on this page");
+      }
+      return adapter.estimateBulkBudgets(opts);
     },
     probeTextWidths(sample) {
       return adapter.probeTextWidths(sample);
@@ -163,6 +227,60 @@ export function parseAutoParams(search: string): RunOpts | null {
   if (strategies.length > 0) opts.strategies = [...new Set(strategies)];
 
   for (const name of ["warmup", "iterations", "batchSize", "maxDurationMs", "cooldownMs"] as const) {
+    const value = positiveInt(params.get(name));
+    if (value !== undefined) opts[name] = value;
+  }
+
+  const label = params.get("label");
+  if (label) opts.label = label.slice(0, 120);
+
+  return opts;
+}
+
+/**
+ * Parses bulk auto params: `?auto=1&mode=bulk&n=10&scenarios=first-render,re-layout
+ * &strategies=dom-batched,dom-thrashed,canvas,pretext&warmup=5&iterations=20&label=x`.
+ * Returns null unless `auto=1` and `mode=bulk`.
+ */
+export function parseBulkAutoParams(search: string): BulkRunOpts | null {
+  const params = new URLSearchParams(search);
+  if (params.get("auto") !== "1") return null;
+  if (params.get("mode") !== "bulk") return null;
+
+  const opts: BulkRunOpts = {};
+
+  const paragraphCounts = (params.get("n") ?? params.get("paragraphCounts") ?? "")
+    .split(",")
+    .map((token) => positiveInt(token.trim()))
+    .filter((n): n is number => n !== undefined);
+  if (paragraphCounts.length > 0) opts.paragraphCounts = paragraphCounts;
+
+  const scenarios = (params.get("scenarios") ?? "")
+    .split(",")
+    .map((token) => token.trim())
+    .filter((token): token is BulkScenario =>
+      (BULK_SCENARIOS as readonly string[]).includes(token),
+    );
+  if (scenarios.length > 0) opts.scenarios = [...new Set(scenarios)];
+
+  const strategies = (params.get("strategies") ?? "")
+    .split(",")
+    .map((token) => token.trim())
+    .filter((token): token is BulkStrategyName =>
+      (BULK_STRATEGY_NAMES as readonly string[]).includes(token),
+    );
+  if (strategies.length > 0) opts.strategies = [...new Set(strategies)];
+
+  for (const name of [
+    "warmup",
+    "iterations",
+    "maxDurationMs",
+    "cooldownMs",
+    "widthPx",
+    "reLayoutWidthPx",
+    "seed",
+    "vocabularySize",
+  ] as const) {
     const value = positiveInt(params.get(name));
     if (value !== undefined) opts[name] = value;
   }

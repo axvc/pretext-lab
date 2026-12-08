@@ -1,0 +1,27 @@
+---
+import BaseLayout from "@/layouts/BaseLayout.astro";
+import { BulkBenchHarness } from "@/components/BulkBenchHarness";
+import "@/styles/bench-fonts.css";
+---
+
+<BaseLayout
+  title="Bulk harness"
+  description="Internal bulk bench automation entry for Exp 02 (AXV-522)."
+>
+  <section class="px-6 lg:px-24 py-16">
+    <p class="font-mono text-[11px] uppercase tracking-[1.6px] text-[var(--color-muted)] mb-6">
+      Internal · AXV-522
+    </p>
+    <h1
+      class="font-serif text-[36px] lg:text-[44px] leading-[1.05] tracking-[-0.02em] text-[var(--color-fg)] mb-6"
+      style="font-variation-settings: 'SOFT' 0, 'WONK' 1"
+    >
+      Bulk harness
+    </h1>
+    <p class="font-mono text-[14px] leading-[1.6] text-[var(--color-muted)] max-w-[680px] mb-10">
+      Bench-only entry for the bulk strategy interface. Not a published experiment page.
+      The Mac runner and e2e smoke drive it through window.__bench.runBulk.
+    </p>
+    <BulkBenchHarness client:load />
+  </section>
+</BaseLayout>

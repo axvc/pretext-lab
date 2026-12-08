@@ -15,7 +15,8 @@ import { reportable } from "./policy";
  * runs existed when this landed, so schemaVersion stays 1.
  */
 
-const STRATEGIES = ["dom", "canvas", "pretext"] as const; // keep in sync with StrategyName
+/** Single-text (Exp 01) plus bulk series (Exp 02). Keep in sync with StrategyName / BulkStrategyName. */
+const STRATEGIES = ["dom", "canvas", "pretext", "dom-batched", "dom-thrashed"] as const;
 const nonNeg = z.number().nonnegative();
 const posInt = z.number().int().positive();
 const isoDateTime = z.iso.datetime({ offset: true });

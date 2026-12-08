@@ -1,10 +1,15 @@
 import { BENCH_FONT, BENCH_LINE_HEIGHT_PX } from "../font";
-import { wrapWords } from "./canvas";
+import { wrapWordList } from "./canvas";
 import type { BulkStrategy } from "./bulk-types";
 
 /**
- * PLACEHOLDER for AXV-524 (Canvas bulk strategy).
- * Pre-measures word widths for every paragraph, then wraps at measureAll.
+ * Canvas bulk strategy (AXV-524).
+ *
+ * One CanvasRenderingContext2D and one shared word-width Map for the whole
+ * cell. Prepare fills the cache (each distinct word measured once across all
+ * N paragraphs). measureAll wraps every paragraph with greedy word wrap using
+ * cached widths. Cold means a fresh Map per prepareForTexts (no module-level
+ * cache). Teardown drops canvas, map, and paragraph refs.
  */
 export const bulkCanvasStrategy: BulkStrategy = {
   name: "canvas",
@@ -20,27 +25,38 @@ export const bulkCanvasStrategy: BulkStrategy = {
     ctx.font = font;
     const spaceWidth = ctx.measureText(" ").width;
 
-    const prepared = texts.map((text) => {
+    // Fresh map per prepareForTexts: cold is inherent; warm across cells is
+    // owned by the session leaving prior work alone (this cell still starts empty).
+    const wordWidths = new Map<string, number>();
+    const paragraphs: string[][] = [];
+
+    for (const text of texts) {
       const words = text.split(/\s+/).filter((w) => w.length > 0);
-      const wordWidths = new Map<string, number>();
       for (const w of words) {
         if (!wordWidths.has(w)) {
           wordWidths.set(w, ctx.measureText(w).width);
         }
       }
-      return { text, wordWidths };
-    });
+      paragraphs.push(words);
+    }
 
     const prepareMs = performance.now() - t0;
     const lineHeightPx = BENCH_LINE_HEIGHT_PX;
 
+    const measureWord = (s: string) => wordWidths.get(s) ?? ctx.measureText(s).width;
+
     return {
       prepareMs,
       measureAll: (widthPx: number) =>
-        prepared.map(({ text, wordWidths }) => {
-          const measureWord = (s: string) => wordWidths.get(s) ?? ctx.measureText(s).width;
-          return wrapWords(text, widthPx, measureWord, spaceWidth) * lineHeightPx;
-        }),
+        paragraphs.map(
+          (words) => wrapWordList(words, widthPx, measureWord, spaceWidth) * lineHeightPx,
+        ),
+      teardown: () => {
+        wordWidths.clear();
+        paragraphs.length = 0;
+        canvas.width = 0;
+        canvas.height = 0;
+      },
     };
   },
 };

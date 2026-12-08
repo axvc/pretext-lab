@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { wrapWords } from "./canvas";
+import { wrapWordList, wrapWords } from "./canvas";
 
 const measure = (s: string) => s.length * 8;
 const spaceW = 4;
@@ -26,5 +26,13 @@ describe("wrapWords", () => {
   it("each oversized word gets its own line", () => {
     // each word is 80px wide, max is 50
     expect(wrapWords("aaaaaaaaaa bbbbbbbbbb cccccccccc", 50, measure, spaceW)).toBe(3);
+  });
+
+  it("matches wrapWordList for the same split", () => {
+    const text = "one two three four";
+    const words = text.split(/\s+/);
+    expect(wrapWords(text, 40, measure, spaceW)).toBe(
+      wrapWordList(words, 40, measure, spaceW),
+    );
   });
 });

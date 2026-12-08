@@ -1,8 +1,16 @@
 import type { CellBudgetAssessment } from "./budget";
-import type { BulkPageRunRecord } from "./bulk-session";
+import type { BulkHeightProbeRow, BulkPageRunRecord } from "./bulk-session";
 import type { PageRunRecord } from "./record";
-import type { BulkScenario, BulkStrategyName } from "./strategies/bulk-types";
-import { BULK_SCENARIOS, BULK_STRATEGY_NAMES } from "./strategies/bulk-types";
+import type {
+  BulkCacheState,
+  BulkScenario,
+  BulkStrategyName,
+} from "./strategies/bulk-types";
+import {
+  BULK_CACHE_STATES,
+  BULK_SCENARIOS,
+  BULK_STRATEGY_NAMES,
+} from "./strategies/bulk-types";
 import type { StrategyName } from "./strategies/types";
 
 declare global {
@@ -54,6 +62,10 @@ export type BulkRunOpts = {
   seed?: number;
   /** Pin vocabulary across an N-sweep. Default: sized for max N in the run. */
   vocabularySize?: number;
+  /** Control corpus: N copies of one paragraph. Default false (distinct). */
+  identical?: boolean;
+  /** cold (default) clears pretext cache before prepare; warm leaves it. */
+  cacheState?: BulkCacheState;
   allowTruncation?: boolean;
   sampleCostMsByKey?: Record<string, number>;
   upfrontBudget?: boolean;
@@ -101,6 +113,16 @@ export type BenchApi = {
    * Used by e2e parity checks. Throws `font-unresolved` when the face did not resolve.
    */
   probeTextWidths(sample?: string): Promise<TextWidthParity>;
+  /**
+   * Bulk height cross-check for e2e (N paragraphs × widths across four series).
+   * Throws if this page did not install a bulk height probe.
+   */
+  probeBulkHeights(opts?: {
+    paragraphCount?: number;
+    widths?: number[];
+    seed?: number;
+    vocabularySize?: number;
+  }): Promise<BulkHeightProbeRow[]>;
 };
 
 export type BenchAdapter = {
@@ -113,6 +135,12 @@ export type BenchAdapter = {
     signals: { onProgress: (progress: BenchProgress) => void },
   ) => Promise<BulkPageRunRecord>;
   estimateBulkBudgets?: (opts?: BulkRunOpts) => Promise<CellBudgetAssessment[]>;
+  probeBulkHeights?: (opts?: {
+    paragraphCount?: number;
+    widths?: number[];
+    seed?: number;
+    vocabularySize?: number;
+  }) => Promise<BulkHeightProbeRow[]>;
 };
 
 export function installBenchApi(
@@ -188,6 +216,12 @@ export function installBenchApi(
     probeTextWidths(sample) {
       return adapter.probeTextWidths(sample);
     },
+    probeBulkHeights(opts) {
+      if (!adapter.probeBulkHeights) {
+        throw new Error("bench: probeBulkHeights is not available on this page");
+      }
+      return adapter.probeBulkHeights(opts);
+    },
   };
 
   target.__bench = api;
@@ -239,7 +273,8 @@ export function parseAutoParams(search: string): RunOpts | null {
 
 /**
  * Parses bulk auto params: `?auto=1&mode=bulk&n=10&scenarios=first-render,re-layout
- * &strategies=dom-batched,dom-thrashed,canvas,pretext&warmup=5&iterations=20&label=x`.
+ * &strategies=dom-batched,dom-thrashed,canvas,pretext&warmup=5&iterations=20
+ * &identical=1&cacheState=cold&label=x`.
  * Returns null unless `auto=1` and `mode=bulk`.
  */
 export function parseBulkAutoParams(search: string): BulkRunOpts | null {
@@ -283,6 +318,18 @@ export function parseBulkAutoParams(search: string): BulkRunOpts | null {
   ] as const) {
     const value = positiveInt(params.get(name));
     if (value !== undefined) opts[name] = value;
+  }
+
+  const identicalRaw = params.get("identical");
+  if (identicalRaw === "1" || identicalRaw === "true") opts.identical = true;
+  else if (identicalRaw === "0" || identicalRaw === "false") opts.identical = false;
+
+  const cacheState = params.get("cacheState");
+  if (
+    cacheState &&
+    (BULK_CACHE_STATES as readonly string[]).includes(cacheState)
+  ) {
+    opts.cacheState = cacheState as BulkCacheState;
   }
 
   const label = params.get("label");

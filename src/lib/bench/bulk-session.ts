@@ -1,3 +1,4 @@
+import { clearCache } from "@chenglou/pretext";
 import {
   assessCellBudget,
   budgetRequiresAllowTruncation,
@@ -25,6 +26,7 @@ import { bulkCanvasStrategy } from "./strategies/bulk-canvas";
 import { bulkDomBatchedStrategy, bulkDomThrashedStrategy } from "./strategies/bulk-dom";
 import { bulkPretextStrategy } from "./strategies/bulk-pretext";
 import type {
+  BulkCacheState,
   BulkScenario,
   BulkStrategy,
   BulkStrategyName,
@@ -51,8 +53,32 @@ export function bulkCellKey(
   return `${strategy}-${scenario}-n${paragraphCount}`;
 }
 
-export function bulkFixtureId(paragraphCount: number, seed: number): string {
-  return `bulk-distinct@${paragraphCount}@${seed}`;
+export function bulkFixtureId(
+  paragraphCount: number,
+  seed: number,
+  identical = false,
+): string {
+  return `bulk-${identical ? "identical" : "distinct"}@${paragraphCount}@${seed}`;
+}
+
+/**
+ * Apply cacheState before prepareForTexts for a cell.
+ * cold + pretext: clearCache() so prepare starts empty.
+ * cold + canvas: prepareForTexts already builds a fresh Map (no module cache).
+ * warm: leave caches as they are.
+ *
+ * Called for every cell in preflight and again for every timed cell. After a
+ * cold preflight estimate, the timed cell clears again so the estimate's
+ * prepare does not warm the timed run.
+ */
+export function applyBulkCacheState(
+  strategyName: BulkStrategyName,
+  cacheState: BulkCacheState,
+  deps: { clearCache?: () => void } = {},
+): void {
+  if (cacheState === "cold" && strategyName === "pretext") {
+    (deps.clearCache ?? clearCache)();
+  }
 }
 
 /**
@@ -90,6 +116,11 @@ export type BulkCellResult = {
   prepareMs: number | null;
   /** Alias of prepareMs for Article 1 field compatibility. */
   setupMs: number | null;
+  /**
+   * Timed layout statistic only (summary.p50). Never summed with prepareMs
+   * in data or tables; prepare and layout stay separate.
+   */
+  layoutMs: number | null;
   batchSize: typeof BULK_BATCH_SIZE;
   samples: number[];
   nSamples: number;
@@ -104,6 +135,8 @@ export type BulkCellResult = {
    * Not Exp 01 canary drift; not the cross-run CV for ±15% acceptance (AXV-526).
    */
   drift: number | null;
+  /** Cache mode applied before this cell's prepare. */
+  cacheState: BulkCacheState;
   error: { name: string; message: string } | null;
   budget?: CellBudgetAssessment;
   samplingTier?: string;
@@ -130,6 +163,17 @@ export type BulkSessionConfig = {
    * bulkFixture(largeN). Default: heapsVocabularySize(max N, meanChars).
    */
   vocabularySize?: number;
+  /**
+   * Control corpus: every paragraph is a copy of the first. Default false
+   * (distinct). Passed through to bulkFixture and recorded in fixture params.
+   */
+  identical?: boolean;
+  /**
+   * cold (default): clearCache before pretext prepare; canvas starts a fresh Map.
+   * warm: leave caches as they are. Applied per cell before prepare, including
+   * budget preflight; cold clears again before the timed cell prepare.
+   */
+  cacheState?: BulkCacheState;
   allowTruncation?: boolean;
   sampleCostMsByKey?: Record<string, number>;
   upfrontBudget?: boolean;
@@ -186,6 +230,8 @@ function defaultConfig(partial: BulkSessionConfig): Required<
     | "font"
     | "seed"
     | "vocabularySize"
+    | "identical"
+    | "cacheState"
   >
 > &
   BulkSessionConfig {
@@ -203,6 +249,8 @@ function defaultConfig(partial: BulkSessionConfig): Required<
     vocabularySize:
       partial.vocabularySize ??
       heapsVocabularySize(maxN, BULK_FIXTURE_DEFAULTS.meanChars),
+    identical: partial.identical ?? false,
+    cacheState: partial.cacheState ?? "cold",
     iterations: partial.iterations,
     maxDurationMs: partial.maxDurationMs,
     allowTruncation: partial.allowTruncation,
@@ -316,8 +364,13 @@ export async function estimateBulkSessionBudgets(
           const texts = bulkFixture(paragraphCount, {
             seed: cfg.seed,
             vocabularySize: cfg.vocabularySize,
+            identical: cfg.identical,
           });
-          prepared = await strategies[strategyName].prepareForTexts(texts, { font: cfg.font });
+          applyBulkCacheState(strategyName, cfg.cacheState!);
+          prepared = await strategies[strategyName].prepareForTexts(texts, {
+            font: cfg.font,
+            scenario,
+          });
           const pass = makeTimedPass(prepared, scenario, cfg.widthPx!, cfg.reLayoutWidthPx!);
           if (scenario === "re-layout") {
             prepared.measureAll(cfg.widthPx!);
@@ -382,7 +435,9 @@ async function runOneBulkCell(
   const texts = bulkFixture(paragraphCount, {
     seed: config.seed,
     vocabularySize: config.vocabularySize,
+    identical: config.identical,
   });
+  const cacheState = config.cacheState!;
 
   hooks.onCellStart?.(key);
   hooks.onCellState?.(key, { kind: "running", phase: "warmup" });
@@ -390,7 +445,13 @@ async function runOneBulkCell(
   let prepared: Awaited<ReturnType<BulkStrategy["prepareForTexts"]>> | null = null;
   try {
     const strategy = strategies[strategyName];
-    prepared = await strategy.prepareForTexts(texts, { font: config.font });
+    // Clear again before the timed prepare when cold, so a prior preflight
+    // estimate cannot warm pretext before this cell's timed samples.
+    applyBulkCacheState(strategyName, cacheState);
+    prepared = await strategy.prepareForTexts(texts, {
+      font: config.font,
+      scenario,
+    });
     const prepareMs = prepared.prepareMs;
     const pass = makeTimedPass(prepared, scenario, widthPx, reLayoutWidthPx);
 
@@ -472,6 +533,8 @@ async function runOneBulkCell(
       paragraphCount,
       prepareMs,
       setupMs: prepareMs,
+      // Timed layout p50 only; never summed with prepareMs.
+      layoutMs: summary.p50,
       batchSize: BULK_BATCH_SIZE,
       samples: timings,
       nSamples: timings.length,
@@ -480,6 +543,7 @@ async function runOneBulkCell(
       totalTimedMs,
       perParagraphMs,
       drift,
+      cacheState,
       error: null,
       budget: loopBudget ?? budget,
       samplingTier: tierLabel,
@@ -501,6 +565,7 @@ async function runOneBulkCell(
       paragraphCount,
       prepareMs: null,
       setupMs: null,
+      layoutMs: null,
       batchSize: BULK_BATCH_SIZE,
       samples: [],
       nSamples: 0,
@@ -509,6 +574,7 @@ async function runOneBulkCell(
       totalTimedMs: null,
       perParagraphMs: null,
       drift: null,
+      cacheState,
       error: {
         name: error instanceof Error ? error.name : "Error",
         message: errorMessage(error),
@@ -604,12 +670,14 @@ export type BulkPageRunRecord = {
     strategyOrder: BulkStrategyName[];
     seed: number;
     vocabularySize: number;
+    identical: boolean;
+    cacheState: BulkCacheState;
     mode: "bulk";
   };
   fixtures: Array<{
     id: string;
     generator: "bulkFixture";
-    params: { n: number; seed: number; identical: false; vocabularySize: number };
+    params: { n: number; seed: number; identical: boolean; vocabularySize: number };
     chars: number;
     hash: string;
     paragraphCount: number;
@@ -621,6 +689,8 @@ export type BulkPageRunRecord = {
     scenario: BulkScenario;
     setupMs: number | null;
     prepareMs: number | null;
+    /** Timed layout p50 only; never summed with prepareMs. */
+    layoutMs: number | null;
     batchSize: typeof BULK_BATCH_SIZE;
     samples: number[];
     nSamples: number;
@@ -633,6 +703,7 @@ export type BulkPageRunRecord = {
      * Not Exp 01 canary drift; not the cross-run CV for ±15% acceptance (AXV-526).
      */
     drift: number | null;
+    cacheState: BulkCacheState;
     error: { name: string; message: string } | null;
     budget?: CellBudgetAssessment;
     samplingTier?: string;
@@ -651,6 +722,8 @@ export function buildBulkPageRunRecord(input: {
   const cfg = defaultConfig(input.config);
   const seed = cfg.seed!;
   const vocabularySize = cfg.vocabularySize!;
+  const identical = cfg.identical!;
+  const cacheState = cfg.cacheState!;
 
   return {
     schemaVersion: 1,
@@ -681,15 +754,17 @@ export function buildBulkPageRunRecord(input: {
       strategyOrder: [...cfg.strategies],
       seed,
       vocabularySize,
+      identical,
+      cacheState,
       mode: "bulk",
     },
     fixtures: cfg.paragraphCounts.map((n) => {
-      const texts = bulkFixture(n, { seed, vocabularySize });
+      const texts = bulkFixture(n, { seed, vocabularySize, identical });
       const joined = texts.join("\n");
       return {
-        id: bulkFixtureId(n, seed),
+        id: bulkFixtureId(n, seed, identical),
         generator: "bulkFixture" as const,
-        params: { n, seed, identical: false as const, vocabularySize },
+        params: { n, seed, identical, vocabularySize },
         chars: joined.length,
         hash: fnv1a64(joined),
         paragraphCount: n,
@@ -699,12 +774,13 @@ export function buildBulkPageRunRecord(input: {
       key: cell.key,
       strategy: cell.strategy,
       input: {
-        fixtureId: bulkFixtureId(cell.paragraphCount, seed),
+        fixtureId: bulkFixtureId(cell.paragraphCount, seed, identical),
         paragraphCount: cell.paragraphCount,
       },
       scenario: cell.scenario,
       setupMs: cell.setupMs,
       prepareMs: cell.prepareMs,
+      layoutMs: cell.layoutMs,
       batchSize: BULK_BATCH_SIZE,
       samples: cell.samples,
       nSamples: cell.nSamples,
@@ -713,6 +789,7 @@ export function buildBulkPageRunRecord(input: {
       totalTimedMs: cell.totalTimedMs,
       perParagraphMs: cell.perParagraphMs,
       drift: cell.drift,
+      cacheState: cell.cacheState,
       error: cell.error,
       ...(cell.budget ? { budget: cell.budget } : {}),
       ...(cell.samplingTier ? { samplingTier: cell.samplingTier } : {}),
@@ -721,3 +798,81 @@ export function buildBulkPageRunRecord(input: {
 }
 
 export { BULK_STRATEGY_NAMES, BULK_SCENARIOS };
+
+export type BulkHeightProbeRow = {
+  width: number;
+  domBatched: number[];
+  domThrashed: number[];
+  canvas: number[];
+  pretext: number[];
+  /** Max |batched - thrashed| across paragraphs. */
+  domMaxAbsDiff: number;
+  canvasVsDom: number[];
+  pretextVsDom: number[];
+  canvasVsPretext: number[];
+};
+
+/**
+ * Correctness probe for e2e: measure the same N paragraphs with all four
+ * series at the given widths. Callers assert DOM modes agree; canvas / pretext
+ * deltas are informational (different wrap algorithms than the browser).
+ */
+export async function probeBulkHeights(opts?: {
+  paragraphCount?: number;
+  widths?: number[];
+  seed?: number;
+  vocabularySize?: number;
+  font?: string;
+}): Promise<BulkHeightProbeRow[]> {
+  const paragraphCount = opts?.paragraphCount ?? 10;
+  const widths = opts?.widths ?? [600, 480];
+  const seed = opts?.seed ?? BULK_FIXTURE_DEFAULTS.seed;
+  const vocabularySize =
+    opts?.vocabularySize ??
+    heapsVocabularySize(paragraphCount, BULK_FIXTURE_DEFAULTS.meanChars);
+  const font = opts?.font ?? BENCH_FONT;
+  const texts = bulkFixture(paragraphCount, { seed, vocabularySize, identical: false });
+  const rows: BulkHeightProbeRow[] = [];
+
+  for (const width of widths) {
+    const batched = await bulkDomBatchedStrategy.prepareForTexts(texts, {
+      font,
+      scenario: "first-render",
+    });
+    const thrashed = await bulkDomThrashedStrategy.prepareForTexts(texts, {
+      font,
+      scenario: "first-render",
+    });
+    const canvas = await bulkCanvasStrategy.prepareForTexts(texts, { font });
+    const pretext = await bulkPretextStrategy.prepareForTexts(texts, { font });
+
+    try {
+      const domBatched = batched.measureAll(width);
+      const domThrashed = thrashed.measureAll(width);
+      const canvasH = canvas.measureAll(width);
+      const pretextH = pretext.measureAll(width);
+      const domMaxAbsDiff = Math.max(
+        0,
+        ...domBatched.map((h, i) => Math.abs(h - (domThrashed[i] ?? 0))),
+      );
+      rows.push({
+        width,
+        domBatched,
+        domThrashed,
+        canvas: canvasH,
+        pretext: pretextH,
+        domMaxAbsDiff,
+        canvasVsDom: canvasH.map((h, i) => h - (domBatched[i] ?? 0)),
+        pretextVsDom: pretextH.map((h, i) => h - (domBatched[i] ?? 0)),
+        canvasVsPretext: canvasH.map((h, i) => h - (pretextH[i] ?? 0)),
+      });
+    } finally {
+      batched.teardown?.();
+      thrashed.teardown?.();
+      canvas.teardown?.();
+      pretext.teardown?.();
+    }
+  }
+
+  return rows;
+}

@@ -29,6 +29,7 @@ import { bulkDomBatchedStrategy, bulkDomThrashedStrategy } from "./strategies/bu
 import { bulkPretextStrategy } from "./strategies/bulk-pretext";
 import type {
   BulkCacheState,
+  BulkPreparedMeasurer,
   BulkScenario,
   BulkStrategy,
   BulkStrategyName,
@@ -196,6 +197,18 @@ export type BulkSessionConfig = {
    * allowTruncation is false. Not set for would-truncate-only budgets.
    */
   preflightNonConvergenceKeys?: ReadonlySet<string>;
+  /**
+   * Prepared measurers handed off from preflight so re-layout does not
+   * establish 600px a second time inside the cell wall. Session-owned.
+   */
+  preflightPreparedByKey?: Record<string, BulkPreparedHandoff>;
+};
+
+/** Preflight → timed-cell handoff for a measured cell. */
+export type BulkPreparedHandoff = {
+  prepared: BulkPreparedMeasurer;
+  /** True when re-layout establish already left state at widthPx. */
+  establishedAtWidth: boolean;
 };
 
 export type BulkSessionHooks = {
@@ -483,6 +496,12 @@ export type BulkBudgetPreflight = {
    * was already ≥ 30 s). Not keys that merely would truncate a requested n.
    */
   nonConvergenceKeys: Set<string>;
+  /**
+   * Prepared measurers kept alive for the timed pass so re-layout does not
+   * pay a second establish inside the cell wall. Empty when handoffPrepared
+   * is false (public estimate-only).
+   */
+  preparedHandoffByKey: Record<string, BulkPreparedHandoff>;
 };
 
 /**
@@ -493,15 +512,18 @@ async function runBulkBudgetPreflight(
   config: BulkSessionConfig,
   hooks: BulkSessionHooks = {},
   deps: BulkSessionDeps = {},
+  opts: { handoffPrepared?: boolean } = {},
 ): Promise<BulkBudgetPreflight> {
   const cfg = defaultConfig(config);
   const strategies = deps.strategies ?? bulkStrategyMap;
   const fonts = deps.waitForFonts ?? waitForFonts;
   const idle = deps.waitForIdle ?? waitForIdle;
   const now = deps.now ?? (() => performance.now());
+  const handoffPrepared = opts.handoffPrepared === true;
   const assessments: CellBudgetAssessment[] = [];
   const measuredWallMsByKey: Record<string, number> = {};
   const nonConvergenceKeys = new Set<string>();
+  const preparedHandoffByKey: Record<string, BulkPreparedHandoff> = {};
 
   await fonts();
 
@@ -534,7 +556,8 @@ async function runBulkBudgetPreflight(
         }
 
         hooks.onCellState?.(key, { kind: "running", phase: "warmup" });
-        let prepared: Awaited<ReturnType<BulkStrategy["prepareForTexts"]>> | null = null;
+        let prepared: BulkPreparedMeasurer | null = null;
+        let handoff = false;
         try {
           const texts = bulkFixture(paragraphCount, {
             seed: cfg.seed,
@@ -591,6 +614,14 @@ async function runBulkBudgetPreflight(
               a.wouldTruncate = true;
               a.status = "would_truncate";
             }
+          } else if (handoffPrepared) {
+            // Keep prepared state for the timed cell (re-layout already at 600).
+            preparedHandoffByKey[key] = {
+              prepared,
+              establishedAtWidth: scenario === "re-layout",
+            };
+            handoff = true;
+            prepared = null;
           }
           hooks.onBudget?.(a);
           assessments.push(a);
@@ -610,23 +641,32 @@ async function runBulkBudgetPreflight(
           hooks.onBudget?.(a);
           assessments.push(a);
         } finally {
-          prepared?.teardown?.();
+          if (!handoff) prepared?.teardown?.();
         }
         hooks.onCellState?.(key, { kind: "pending" });
         await idle();
       }
     }
   }
-  return { assessments, measuredWallMsByKey, nonConvergenceKeys };
+  return { assessments, measuredWallMsByKey, nonConvergenceKeys, preparedHandoffByKey };
 }
 
-/** Public budget preflight: assessments only (Mac runner / page API). */
+function teardownPreparedHandoffs(handoffs: Record<string, BulkPreparedHandoff>): void {
+  for (const key of Object.keys(handoffs)) {
+    handoffs[key]?.prepared.teardown?.();
+    delete handoffs[key];
+  }
+}
+
+/** Public budget preflight: assessments only (Mac runner / page API). Always tears down. */
 export async function estimateBulkSessionBudgets(
   config: BulkSessionConfig,
   hooks: BulkSessionHooks = {},
   deps: BulkSessionDeps = {},
 ): Promise<CellBudgetAssessment[]> {
-  const { assessments } = await runBulkBudgetPreflight(config, hooks, deps);
+  const { assessments } = await runBulkBudgetPreflight(config, hooks, deps, {
+    handoffPrepared: false,
+  });
   return assessments;
 }
 
@@ -653,24 +693,35 @@ async function runOneBulkCell(
   hooks.onCellStart?.(key);
   hooks.onCellState?.(key, { kind: "running", phase: "warmup" });
 
-  let prepared: Awaited<ReturnType<BulkStrategy["prepareForTexts"]>> | null = null;
+  let prepared: BulkPreparedMeasurer | null = null;
   try {
     const strategy = strategies[strategyName];
-    // Clear again before the timed prepare when cold, so a prior preflight
-    // estimate cannot warm pretext before this cell's timed samples.
-    applyBulkCacheState(strategyName, cacheState);
-    prepared = await strategy.prepareForTexts(texts, {
-      font: config.font,
-      scenario,
-    });
-    const prepareMs = prepared.prepareMs;
-    const pass = makeTimedPass(prepared, scenario, widthPx, reLayoutWidthPx);
-
     // Preflight measurement wall (allowTruncation false / upfrontBudget) counts
     // toward this cell's 30 s stop. Caller-supplied sampleCostMsByKey has no entry.
     const priorWallMs = config.preflightMeasuredWallMsByKey?.[key] ?? 0;
     const preflightNonConvergence =
       config.preflightNonConvergenceKeys?.has(key) === true;
+
+    // Reuse preflight prepared state when present so re-layout does not establish
+    // 600px a second time inside the cell wall. Cold clear already ran before
+    // that preflight prepare; do not clear again (would invalidate handed-off state).
+    const handoff = config.preflightPreparedByKey?.[key];
+    let establishedAtWidth = false;
+    if (handoff) {
+      prepared = handoff.prepared;
+      establishedAtWidth = handoff.establishedAtWidth;
+      delete config.preflightPreparedByKey?.[key];
+    } else {
+      // Clear again before the timed prepare when cold, so a prior preflight
+      // estimate cannot warm pretext before this cell's timed samples.
+      applyBulkCacheState(strategyName, cacheState);
+      prepared = await strategy.prepareForTexts(texts, {
+        font: config.font,
+        scenario,
+      });
+    }
+    const prepareMs = prepared.prepareMs;
+    const pass = makeTimedPass(prepared, scenario, widthPx, reLayoutWidthPx);
 
     const emitNonConvergenceEarly = (tierLabel: string, budget?: CellBudgetAssessment): BulkCellResult => {
       const result = didNotConvergeResult({
@@ -717,7 +768,8 @@ async function runOneBulkCell(
     const cellWallElapsed = () => priorWallMs + (now() - localWallStart);
 
     // Establish layout at widthPx once for re-layout before timing / estimate.
-    if (scenario === "re-layout") {
+    // Skip when preflight already established and handed off state at widthPx.
+    if (scenario === "re-layout" && !establishedAtWidth) {
       prepared.measureAll(widthPx);
     }
 
@@ -946,11 +998,8 @@ export async function runBulkSession(
 
   const needsPreflight = cfg.allowTruncation === false || cfg.upfrontBudget === true;
   if (needsPreflight) {
-    const { assessments, measuredWallMsByKey, nonConvergenceKeys } = await runBulkBudgetPreflight(
-      cfg,
-      hooks,
-      deps,
-    );
+    const { assessments, measuredWallMsByKey, nonConvergenceKeys, preparedHandoffByKey } =
+      await runBulkBudgetPreflight(cfg, hooks, deps, { handoffPrepared: true });
     if (cfg.allowTruncation === false) {
       const hard = assessments.filter((a) => {
         if (!a.requiresAllowTruncation) return false;
@@ -959,6 +1008,7 @@ export async function runBulkSession(
         return true;
       });
       if (hard.length > 0) {
+        teardownPreparedHandoffs(preparedHandoffByKey);
         const detail = hard.map((a) => a.warning ?? a.key ?? "cell").join("; ");
         throw new Error(`budget preflight refused before timing: ${detail}`);
       }
@@ -974,28 +1024,36 @@ export async function runBulkSession(
     // Measured preflight wall counts toward each cell's 30 s stop (AXV-758).
     cfg.preflightMeasuredWallMsByKey = measuredWallMsByKey;
     cfg.preflightNonConvergenceKeys = nonConvergenceKeys;
+    cfg.preflightPreparedByKey = preparedHandoffByKey;
   } else {
     const fonts = deps.waitForFonts ?? waitForFonts;
     await fonts();
   }
 
   const all: BulkCellResult[] = [];
-  for (const strategyName of cfg.strategies) {
-    for (const scenario of cfg.scenarios) {
-      for (const paragraphCount of cfg.paragraphCounts) {
-        const result = await runOneBulkCell(
-          strategyName,
-          scenario,
-          paragraphCount,
-          cfg,
-          hooks,
-          deps,
-        );
-        all.push(result);
-        hooks.onCellDone?.(result);
-        await idle();
-        if (cfg.cooldownMs) await sleep(cfg.cooldownMs);
+  try {
+    for (const strategyName of cfg.strategies) {
+      for (const scenario of cfg.scenarios) {
+        for (const paragraphCount of cfg.paragraphCounts) {
+          const result = await runOneBulkCell(
+            strategyName,
+            scenario,
+            paragraphCount,
+            cfg,
+            hooks,
+            deps,
+          );
+          all.push(result);
+          hooks.onCellDone?.(result);
+          await idle();
+          if (cfg.cooldownMs) await sleep(cfg.cooldownMs);
+        }
       }
+    }
+  } finally {
+    // Any handoff not consumed (e.g. session threw) must still tear down.
+    if (cfg.preflightPreparedByKey) {
+      teardownPreparedHandoffs(cfg.preflightPreparedByKey);
     }
   }
   return all;

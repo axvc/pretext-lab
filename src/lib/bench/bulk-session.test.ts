@@ -689,6 +689,59 @@ describe("runBulkSession", () => {
     });
   });
 
+  it("re-layout establishes 600px once when preflight measured the cell", async () => {
+    const run = async (allowTruncation: boolean) => {
+      let clock = 0;
+      const widths: number[] = [];
+      const strategies = {
+        ...fakeMap,
+        canvas: {
+          name: "canvas" as const,
+          prepareForTexts: async (texts: string[]) => ({
+            prepareMs: 0,
+            measureAll: (widthPx: number) => {
+              clock += 5_000;
+              widths.push(widthPx);
+              return texts.map(() => 1);
+            },
+          }),
+        },
+      };
+      const results = await runBulkSession(
+        {
+          paragraphCounts: [10],
+          scenarios: ["re-layout"],
+          strategies: ["canvas"],
+          warmup: 0,
+          iterations: 1,
+          allowTruncation,
+          widthPx: 600,
+          reLayoutWidthPx: 480,
+        },
+        {},
+        { ...deps, strategies, now: () => clock },
+      );
+      return { cell: results[0]!, widths, clock };
+    };
+
+    const falsy = await run(false);
+    const truthy = await run(true);
+
+    // One establish (600), then estimate passes and one timed 480; no second establish.
+    expect(falsy.widths.filter((w) => w === 600).length).toBe(
+      truthy.widths.filter((w) => w === 600).length,
+    );
+    expect(falsy.cell.nSamples).toBe(1);
+    expect(truthy.cell.nSamples).toBe(1);
+    expect(falsy.cell.didNotConverge).toBe(true);
+    expect(truthy.cell.didNotConverge).toBe(true);
+    expect(falsy.cell.error).toBeNull();
+    expect(truthy.cell.error).toBeNull();
+    // Last timed sample is 480 from established 600, then restore 600.
+    expect(falsy.widths.slice(-2)).toEqual([480, 600]);
+    expect(truthy.widths.slice(-2)).toEqual([480, 600]);
+  });
+
   it("isBulkNonConvergenceBudget separates 30 s rule from short-budget refuse", () => {
     expect(
       isBulkNonConvergenceBudget({

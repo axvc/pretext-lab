@@ -147,7 +147,7 @@ Four series: `dom-batched`, `dom-thrashed`, `canvas`, `pretext`.
 
 - **canvas:** the word-width `Map` lives for the whole cell and starts empty on every `prepareForTexts` (no module-level cache). Distinct vs identical fixtures change how much the shared map hits across paragraphs.
 - **pretext:** the library keeps a global metric cache. `cacheState: "cold"` calls `clearCache()` immediately before `prepareForTexts` for the pretext series. `warm` leaves the cache as it is.
-- Applied **per cell**, before that cell's prepare, including the budget preflight estimate path. Because a cold preflight prepare would warm the cache, cold clears **again** right before the timed cell's prepare so the estimate and the timed run see the same cold start.
+- Applied **per cell**, before that cell's prepare, including the per-cell budget preflight estimate. When preflight hands off prepared state to the timed pass, cold is not cleared again (the timed pass reuses that prepare). Without a handoff, a cold timed prepare clears so a prior estimate cannot warm pretext before timed samples.
 
 ### Sampling
 

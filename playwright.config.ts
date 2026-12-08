@@ -24,7 +24,12 @@ export default defineConfig({
   timeout: TEST_TIMEOUT_MS,
   expect: { timeout: EXPECT_TIMEOUT_MS },
   forbidOnly: !!process.env.CI,
-  reporter: [["list"], ["json", { outputFile: "results/local/playwright-report.json" }]],
+  reporter: [
+    ["list"],
+    ["json", { outputFile: "results/local/playwright-report.json" }],
+    // HTML report for CI failure artifacts (open: "never" keeps local runs quiet).
+    ["html", { open: "never", outputFolder: "playwright-report" }],
+  ],
   use: { baseURL: BASE_URL, trace: "retain-on-failure" },
   projects: [
     { name: "chromium", use: { ...devices["Desktop Chrome"] } },

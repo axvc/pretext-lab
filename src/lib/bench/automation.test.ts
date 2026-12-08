@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { installBenchApi, parseAutoParams, type BenchAdapter, type BenchApi } from "./automation";
+import {
+  installBenchApi,
+  parseAutoParams,
+  parseBulkAutoParams,
+  type BenchAdapter,
+  type BenchApi,
+} from "./automation";
 import type { PageRunRecord } from "./record";
 
 const fakeRecord = { schemaVersion: 1, experiment: "t", cells: [] } as unknown as PageRunRecord;
@@ -108,5 +114,57 @@ describe("parseAutoParams", () => {
     expect(
       parseAutoParams("?auto=1&lengths=10,abc,-5,0&strategies=dom,webkit,dom&warmup=x&font=16px"),
     ).toEqual({ lengths: [10], strategies: ["dom"] });
+  });
+});
+
+describe("runBulk on installBenchApi", () => {
+  it("throws when the adapter did not provide runBulk", async () => {
+    const { api } = setup();
+    await expect(api.runBulk({ paragraphCounts: [10] })).rejects.toThrow(/runBulk is not available/);
+  });
+
+  it("forwards bulk opts when the adapter implements runBulk", async () => {
+    const bulkRecord = { schemaVersion: 1, experiment: "02-bulk-harness", cells: [] } as never;
+    const target: { __bench?: BenchApi } = {};
+    const seen: unknown[] = [];
+    const api = installBenchApi(
+      {
+        experiment: "02-bulk-harness",
+        run: async () => fakeRecord,
+        estimateBudgets: async () => [],
+        probeTextWidths: async () => ({ dom: 1, canvas: 1, serif: 1, sans: 1, delta: 0 }),
+        runBulk: async (opts) => {
+          seen.push(opts);
+          return bulkRecord;
+        },
+      },
+      target,
+    );
+    const record = await api.runBulk({ paragraphCounts: [10], scenarios: ["first-render"] });
+    expect(record).toBe(bulkRecord);
+    expect(seen).toEqual([{ paragraphCounts: [10], scenarios: ["first-render"] }]);
+    expect(api.status).toBe("done");
+  });
+});
+
+describe("parseBulkAutoParams", () => {
+  it("returns null unless auto=1 and mode=bulk", () => {
+    expect(parseBulkAutoParams("?auto=1")).toBeNull();
+    expect(parseBulkAutoParams("?auto=1&mode=single")).toBeNull();
+  });
+
+  it("parses n, scenarios and bulk strategies", () => {
+    expect(
+      parseBulkAutoParams(
+        "?auto=1&mode=bulk&n=10,100&scenarios=first-render,re-layout&strategies=dom-batched,canvas,pretext,dom-thrashed&warmup=5&iterations=20&label=bulk",
+      ),
+    ).toEqual({
+      paragraphCounts: [10, 100],
+      scenarios: ["first-render", "re-layout"],
+      strategies: ["dom-batched", "canvas", "pretext", "dom-thrashed"],
+      warmup: 5,
+      iterations: 20,
+      label: "bulk",
+    });
   });
 });

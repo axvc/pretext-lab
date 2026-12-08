@@ -105,3 +105,33 @@ DevTools closed/open is a **heuristic** (outer−inner window deltas before and 
 - Driver binaries or Firefox profile directories
 
 Percentile policy lives in `src/lib/results/policy.ts`: p95 only at n≥100, p99 only at n≥500, truncated cells get p50 only. Run records must not store disallowed percentiles (`policySummary` at creation; Zod refinement on parse). Do not duplicate those constants.
+
+## Bulk mode (Exp 02 harness)
+
+The single-text Strategy (`prepareForText` → `measure`) stays as it is for Exp 01. Bulk uses a separate interface:
+
+```ts
+prepareForTexts(texts: string[]) → { prepareMs, measureAll(widthPx): number[] }
+```
+
+Four series: `dom-batched`, `dom-thrashed`, `canvas`, `pretext`. Current implementations under `src/lib/bench/strategies/bulk-*.ts` are placeholders for AXV-523 / AXV-524 / AXV-525.
+
+### Parameters
+
+| Parameter | Meaning |
+| --- | --- |
+| `N` (`paragraphCounts`) | Distinct warm paragraphs from `bulkFixture` (deterministic by seed) |
+| `scenario` | `first-render` (measure all at 600px) or `re-layout` (per op: 600→480, then read all heights) |
+| `strategy` | One of the four series |
+| `width` / `reLayoutWidthPx` | Defaults 600 / 480 |
+
+### Sampling
+
+- `batchSize` is always `1` (one sample = one pass over N paragraphs).
+- Target depth comes from `chooseBulkSamplingTier(estimatedPassMs, budgetMs)` in `src/lib/bench/bulk-sampling.ts`: prefer ≥500 passes (p50/p95/p99) when they fit; else ≥100 (p50/p95); else whatever fits the budget. The tier is chosen from measured pass cost and budget, not from N alone.
+- `resolveBulkDurationBudget` raises `maxDurationMs` from N and estimated cost so large N is not clipped by the Exp 01 5 s default. AXV-757 warn / refuse (`--allow-truncation`, cannot-verify) still applies.
+- Each cell reports `n` (`nSamples` / `summary.n`), plus `prepareMs`, `totalTimedMs`, `perParagraphMs`, and `drift` (`(max-min)/p50`).
+
+### Automation
+
+Internal page: `/bench/bulk`. Drive with `window.__bench.runBulk({ paragraphCounts, scenarios, strategies, ... })` or `?auto=1&mode=bulk&n=10&scenarios=first-render,re-layout&...`. Exp 01 `window.__bench.run` is unchanged.

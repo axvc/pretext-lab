@@ -18,7 +18,7 @@ A file in `runs/` is a `RunRecord` (schema version 1, `src/lib/results/schema.ts
 - `kind`: `smoke`, `benchmark`, `calibration`, `exploratory`. A `benchmark` record must come from a production build with DevTools closed and a passed idle gate. Only `benchmark` and `calibration` runs can be accepted.
 - `status`: `accepted` or `rejected` in `runs/`. `candidate` exists only in `local/`. Merging the results PR is the acceptance.
 - The folder is validated as an Astro content collection (`runs`). An invalid file fails `pnpm build` and `pnpm check`.
-- Percentiles: whether p95 or p99 may be published depends on `n` and on `truncated`. The rule lives in `src/lib/results/policy.ts`. Tables and figures must use `reportable()`, not the raw `summary`.
+- Percentiles: `summary` stores only reportable percentiles (p95 at n≥100, p99 at n≥500; truncated cells keep p50 only). The Zod schema rejects records that keep p95/p99 below those thresholds. The same rule lives in `src/lib/results/policy.ts` (`reportable()` / `policySummary()`). Tables and figures must use `reportable()`, not assume every summary key is present.
 
 ## Public repo rules
 

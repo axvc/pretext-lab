@@ -2,12 +2,17 @@ import { describe, expect, it, vi } from "vitest";
 import type { Exec } from "./exec";
 import {
   checkCampaignCleanup,
+  chromeBenchProfilePgrepArgs,
   findPidsWithPgrep,
+  firefoxBenchProfilePgrepArgs,
   firefoxPgrepArgs,
   formatCleanupLeftovers,
+  newPids,
+  newPaths,
   parsePgrepResult,
   quitLeftoverSafari,
   safariAutomationPgrepArgs,
+  snapshotCleanupBaseline,
   terminatePids,
 } from "./teardown";
 
@@ -16,6 +21,21 @@ describe("firefoxPgrepArgs", () => {
     const args = firefoxPgrepArgs("/tmp/pretext-bench-ff-abc");
     expect(args).toEqual(["-f", "--", "-profile /tmp/pretext-bench-ff-abc"]);
     expect(args.indexOf("--")).toBeLessThan(args.findIndex((a) => a.includes("-profile")));
+  });
+});
+
+describe("runner-scoped pgrep args", () => {
+  it("scopes Firefox and Chrome to pretext-bench profile prefixes", () => {
+    expect(firefoxBenchProfilePgrepArgs("/tmp")).toEqual([
+      "-f",
+      "--",
+      "-profile /tmp/pretext-bench-ff-",
+    ]);
+    expect(chromeBenchProfilePgrepArgs("/var/tmp")).toEqual([
+      "-f",
+      "--",
+      "--user-data-dir=/var/tmp/pretext-bench-chrome-",
+    ]);
   });
 });
 
@@ -105,22 +125,69 @@ describe("quitLeftoverSafari", () => {
   });
 });
 
+describe("baseline and newPids", () => {
+  it("filters to PIDs that appeared after the snapshot", () => {
+    expect(newPids([1, 2, 3], [1, 2])).toEqual([3]);
+    expect(newPaths(["/a", "/b"], ["/a"])).toEqual(["/b"]);
+  });
+
+  it("ignores browsers that were already running at campaign start", async () => {
+    const probe = {
+      listProcesses: async () => [
+        { label: "chromedriver", pids: [10, 99] },
+        { label: "Firefox (bench profile)", pids: [20] },
+      ],
+      listProfileDirs: async () => ["/tmp/pretext-bench-ff-old", "/tmp/pretext-bench-ff-new"],
+    };
+    const baseline = await snapshotCleanupBaseline({
+      listProcesses: async () => [
+        { label: "chromedriver", pids: [10] },
+        { label: "Firefox (bench profile)", pids: [20] },
+      ],
+      listProfileDirs: async () => ["/tmp/pretext-bench-ff-old"],
+    });
+    const report = await checkCampaignCleanup(probe, { baseline });
+    expect(report.ok).toBe(false);
+    expect(report.leftovers).toEqual([
+      "chromedriver pids 99",
+      "profile dir /tmp/pretext-bench-ff-new",
+    ]);
+  });
+
+  it("with trackedPids, ignores new PIDs the runner did not spawn", async () => {
+    const report = await checkCampaignCleanup(
+      {
+        listProcesses: async () => [
+          { label: "chromedriver", pids: [50] },
+          { label: "Safari --automation", pids: [60] },
+        ],
+        listProfileDirs: async () => [],
+      },
+      {
+        baseline: { pidsByLabel: {}, profileDirs: [] },
+        trackedPids: [50],
+      },
+    );
+    expect(report.leftovers).toEqual(["chromedriver pids 50"]);
+  });
+});
+
 describe("checkCampaignCleanup", () => {
   it("reports leftover processes and profile dirs", async () => {
     const report = await checkCampaignCleanup({
       listProcesses: async () => [
-        { label: "firefox", pids: [9] },
+        { label: "Firefox (bench profile)", pids: [9] },
         { label: "Safari --automation", pids: [8] },
       ],
       listProfileDirs: async () => ["/tmp/pretext-bench-ff-xyz"],
     });
     expect(report.ok).toBe(false);
     expect(report.leftovers).toEqual([
-      "firefox pids 9",
+      "Firefox (bench profile) pids 9",
       "Safari --automation pids 8",
       "profile dir /tmp/pretext-bench-ff-xyz",
     ]);
-    expect(formatCleanupLeftovers(report).some((l) => l.includes("firefox"))).toBe(true);
+    expect(formatCleanupLeftovers(report).some((l) => l.includes("Firefox"))).toBe(true);
   });
 
   it("is ok when nothing remains", async () => {

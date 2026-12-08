@@ -1,4 +1,5 @@
 import { z } from "astro/zod";
+import { reportable } from "./policy";
 
 /**
  * Store schema for committed run records (AXV-754).
@@ -8,6 +9,10 @@ import { z } from "astro/zod";
  * run kind and status. There is no second cell schema. Objects are `looseObject` so a
  * later additive field (for example Exp 02 cell dimensions) does not invalidate old files.
  * A breaking change bumps `schemaVersion` and keeps a reader for the old version.
+ *
+ * Percentile storage (AXV-757): `summary.p95` / `summary.p99` are optional and must follow
+ * `reportable()` — absent below policy n, and truncated cells keep p50 only. No published
+ * runs existed when this landed, so schemaVersion stays 1.
  */
 
 const STRATEGIES = ["dom", "canvas", "pretext"] as const; // keep in sync with StrategyName
@@ -16,7 +21,13 @@ const posInt = z.number().int().positive();
 const isoDateTime = z.iso.datetime({ offset: true });
 
 export const SummarySchema = z.object({
-  p50: nonNeg, p95: nonNeg, p99: nonNeg, mean: nonNeg, stdDev: nonNeg, min: nonNeg, max: nonNeg,
+  p50: nonNeg,
+  p95: nonNeg.optional(),
+  p99: nonNeg.optional(),
+  mean: nonNeg,
+  stdDev: nonNeg,
+  min: nonNeg,
+  max: nonNeg,
   n: posInt,
 });
 
@@ -43,6 +54,37 @@ export const PageCellSchema = z
     }
     if (cell.summary && cell.summary.n !== cell.nSamples) {
       ctx.addIssue({ code: "custom", message: "summary.n must equal nSamples" });
+    }
+    if (cell.summary) {
+      const allowed = reportable(cell.summary, cell.truncated);
+      if (cell.summary.p95 !== undefined && !allowed.p95) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["summary", "p95"],
+          message: "summary.p95 must be omitted when not reportable (n < 100 or truncated)",
+        });
+      }
+      if (cell.summary.p99 !== undefined && !allowed.p99) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["summary", "p99"],
+          message: "summary.p99 must be omitted when not reportable (n < 500 or truncated)",
+        });
+      }
+      if (allowed.p95 && cell.summary.p95 === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["summary", "p95"],
+          message: "summary.p95 is required when n >= 100 and the cell is not truncated",
+        });
+      }
+      if (allowed.p99 && cell.summary.p99 === undefined) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["summary", "p99"],
+          message: "summary.p99 is required when n >= 500 and the cell is not truncated",
+        });
+      }
     }
   });
 

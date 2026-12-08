@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { canaryDriftPct, reportable } from "./policy";
+import { canaryDriftPct, policySummary, reportable } from "./policy";
 
 describe("reportable", () => {
   const n = (value: number) => ({ n: value });
@@ -11,6 +11,36 @@ describe("reportable", () => {
   it("publishes p50 only for a truncated cell, and nothing for a failed cell", () => {
     expect(reportable(n(1000), true)).toEqual({ p50: true, p95: false, p99: false });
     expect(reportable(null, false)).toEqual({ p50: false, p95: false, p99: false });
+  });
+});
+
+describe("policySummary", () => {
+  const full = {
+    p50: 1,
+    p95: 2,
+    p99: 3,
+    mean: 1,
+    stdDev: 0.1,
+    min: 0.5,
+    max: 3,
+    n: 1000,
+  };
+
+  it("keeps p95 at n=100 and drops p99 until n=500", () => {
+    expect(policySummary({ ...full, n: 99 }, false)).not.toHaveProperty("p95");
+    expect(policySummary({ ...full, n: 99 }, false)).not.toHaveProperty("p99");
+    expect(policySummary({ ...full, n: 100 }, false)).toMatchObject({ p95: 2 });
+    expect(policySummary({ ...full, n: 100 }, false)).not.toHaveProperty("p99");
+    expect(policySummary({ ...full, n: 499 }, false)).toMatchObject({ p95: 2 });
+    expect(policySummary({ ...full, n: 499 }, false)).not.toHaveProperty("p99");
+    expect(policySummary({ ...full, n: 500 }, false)).toMatchObject({ p95: 2, p99: 3 });
+  });
+
+  it("keeps only p50 for truncated cells even at large n", () => {
+    const out = policySummary({ ...full, n: 1000 }, true);
+    expect(out.p50).toBe(1);
+    expect(out).not.toHaveProperty("p95");
+    expect(out).not.toHaveProperty("p99");
   });
 });
 

@@ -29,21 +29,23 @@ export function wrapPageRecord(input: {
   canary?: RunRecord["canary"];
   notes?: string;
 }): RunRecord {
-  const candidate = {
-    schemaVersion: 1,
-    runId: makeRunId(input.page, input.host),
+  // Hash the post-parse page so run ids stay stable if Zod normalizes key order.
+  const draft = {
+    schemaVersion: 1 as const,
+    runId: "19700101T000000Z_placeholder_browser-0_0000",
     ...(input.campaignId ? { campaignId: input.campaignId } : {}),
     kind: input.kind,
-    status: "candidate",
+    status: "candidate" as const,
     host: input.host,
     build: input.build,
     ...(input.canary ? { canary: input.canary } : {}),
     notes: input.notes ?? "",
     page: input.page,
   };
-  const parsed = parseRunRecord(candidate);
+  const parsed = parseRunRecord(draft);
   if (!parsed.ok) throw new Error(`invalid run record:\n${parsed.errors.map((e) => `  ${e}`).join("\n")}`);
-  return parsed.value;
+  const runId = makeRunId(parsed.value.page, parsed.value.host);
+  return { ...parsed.value, runId };
 }
 
 /** Repo-relative path of a committed run. */

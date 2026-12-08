@@ -1,3 +1,4 @@
+import type { CellBudgetAssessment } from "./budget";
 import { ensureBenchFont } from "./font";
 import { BENCH_DEFAULTS, runBench } from "./run-bench";
 import { summarize } from "./summarize";
@@ -40,6 +41,8 @@ export type CellResult = {
   truncated: boolean;
   summary: BenchSummary | null;
   error: { name: string; message: string } | null;
+  /** Budget assessment from warmup or an explicit sample cost, when known. */
+  budget?: CellBudgetAssessment;
 };
 
 export type SessionConfig = {
@@ -57,6 +60,13 @@ export type SessionConfig = {
   cooldownMs?: number;
   /** CSS font shorthand. Default BENCH_FONT. */
   font?: string;
+  /**
+   * When false, a cell whose requested n cannot fit the duration budget fails
+   * before timing. Default true for UI / smoke.
+   */
+  allowTruncation?: boolean;
+  /** Explicit per-sample costs (ms) keyed by cell key, e.g. { "dom-5000": 270 }. */
+  sampleCostMsByKey?: Record<string, number>;
 };
 
 export type SessionHooks = {
@@ -136,7 +146,7 @@ export async function runStrategyCells(
       const { setupMs, measurer } = await strategy.prepareForText(text, { font: config.font });
       hooks.onCellState?.(key, { kind: "running", phase: "iter" });
 
-      const { timings, truncated } = await runBench(
+      const { timings, truncated, budget } = await runBench(
         {
           measure: () => { measurer.measure(config.containerWidthPx); },
           teardown: () => { measurer.teardown?.(); },
@@ -146,16 +156,21 @@ export async function runStrategyCells(
           iterations: config.iterations,
           batchSize: config.batchSize,
           maxDurationMs: config.maxDurationMs,
+          allowTruncation: config.allowTruncation,
+          sampleCostMs: config.sampleCostMsByKey?.[key],
+          cellKey: key,
           onProgress: (current, total, phase) => {
             hooks.onCellState?.(key, { kind: "running", phase, progress: { current, total } });
           },
         },
       );
 
+      // Full percentiles for the live UI; buildPageRunRecord applies policySummary for storage.
       const summary = summarize(timings);
       result = {
         key, strategy: strategyName, length, setupMs, batchSize,
         samples: timings, nSamples: timings.length, truncated, summary, error: null,
+        ...(budget ? { budget } : {}),
       };
       hooks.onCellState?.(key, { kind: "done", summary, setupMs, nSamples: timings.length, truncated });
     } catch (error) {

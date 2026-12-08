@@ -151,3 +151,40 @@ describe("runBench (truncated flag)", () => {
     expect(result.timings.length).toBeLessThan(1000);
   });
 });
+
+describe("runBench (duration budget)", () => {
+  it("refuses to start timing when allowTruncation is false and injected cost cannot fit", async () => {
+    await expect(
+      runBench(
+        { measure: () => {} },
+        {
+          warmup: 0,
+          iterations: 50,
+          batchSize: 1000,
+          maxDurationMs: 5000,
+          allowTruncation: false,
+          sampleCostMs: 270,
+          cellKey: "dom-5000",
+        },
+      ),
+    ).rejects.toThrow(/dom-5000.*fits only n=18/);
+  });
+
+  it("attaches a budget warning but still times when truncation is allowed", async () => {
+    const result = await runBench(
+      { measure: () => {} },
+      {
+        warmup: 3,
+        iterations: 50,
+        batchSize: 1000,
+        maxDurationMs: 5000,
+        allowTruncation: true,
+        warmupOpMs: [0.27, 0.27, 0.27],
+        cellKey: "dom-5000",
+      },
+    );
+    expect(result.budget?.wouldTruncate).toBe(true);
+    expect(result.budget?.fitN).toBe(18);
+    expect(result.timings.length).toBeGreaterThan(0);
+  });
+});

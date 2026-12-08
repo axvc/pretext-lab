@@ -166,6 +166,8 @@ export function BenchRunner({
       maxDurationMs: opts.maxDurationMs,
       cooldownMs: opts.cooldownMs,
       font: opts.font,
+      allowTruncation: opts.allowTruncation,
+      sampleCostMsByKey: opts.sampleCostMsByKey,
     };
     const total = config.lengths.length * config.strategies.length;
     let done = 0;

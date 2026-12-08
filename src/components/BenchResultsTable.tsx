@@ -87,15 +87,22 @@ export function BenchResultsSingle({ length, strategies, cells, iterations, onRe
               <span className="flex-1">{strategyLabels[strategy]}</span>
 
               {cell.kind === "done" ? (
-                metrics.map(([, metric]) => (
-                  <span
-                    key={metric}
-                    className="w-28 text-right tabular-nums"
-                    style={metric === "p50" && isBest ? { color: "var(--color-accent)" } : {}}
-                  >
-                    {formatMicros(cell.summary[metric])}
-                  </span>
-                ))
+                metrics.map(([, metric]) => {
+                  const value = cell.summary[metric];
+                  return (
+                    <span
+                      key={metric}
+                      className="w-28 text-right tabular-nums"
+                      style={metric === "p50" && isBest ? { color: "var(--color-accent)" } : {}}
+                    >
+                      {value === undefined ? (
+                        <span style={{ color: "var(--color-dim)" }}>—</span>
+                      ) : (
+                        formatMicros(value)
+                      )}
+                    </span>
+                  );
+                })
               ) : cell.kind === "running" ? (
                 <>
                   <span className="w-28 text-right font-mono text-[11px]" style={{ color: "var(--color-dim)" }}>

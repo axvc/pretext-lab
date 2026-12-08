@@ -9,10 +9,23 @@ import type { Exec, ExecResult } from "./exec";
 import { sleep } from "./deadline";
 
 export const FIREFOX_PROFILE_PREFIX = "pretext-bench-ff-";
+export const CHROME_PROFILE_PREFIX = "pretext-bench-chrome-";
 
 /** pgrep args that keep `-profile …` from being parsed as options on macOS. */
 export function firefoxPgrepArgs(profileDir: string): string[] {
   return ["-f", "--", `-profile ${profileDir}`];
+}
+
+/** Match any Firefox still holding a runner-created profile. */
+export function firefoxBenchProfilePgrepArgs(tmpdir = os.tmpdir()): string[] {
+  const prefix = path.join(tmpdir, FIREFOX_PROFILE_PREFIX);
+  return ["-f", "--", `-profile ${prefix}`];
+}
+
+/** Match Chrome sessions launched with a runner user-data-dir. */
+export function chromeBenchProfilePgrepArgs(tmpdir = os.tmpdir()): string[] {
+  const prefix = path.join(tmpdir, CHROME_PROFILE_PREFIX);
+  return ["-f", "--", `--user-data-dir=${prefix}`];
 }
 
 export function safariAutomationPgrepArgs(): string[] {
@@ -151,6 +164,12 @@ export type LeftoverProbe = {
   listProfileDirs: () => Promise<string[]>;
 };
 
+/** Snapshot of probe results at campaign start (or any earlier moment). */
+export type CleanupBaseline = {
+  pidsByLabel: Record<string, number[]>;
+  profileDirs: string[];
+};
+
 export type CleanupReport = {
   ok: boolean;
   leftovers: string[];
@@ -160,16 +179,66 @@ export function formatCleanupLeftovers(report: CleanupReport): string[] {
   return report.leftovers.map((l) => `leftover: ${l}`);
 }
 
-/** Build a report from injectable process/fs probes (unit-testable on Linux). */
-export async function checkCampaignCleanup(probe: LeftoverProbe): Promise<CleanupReport> {
+/** PIDs present in `current` but not in `baseline`. */
+export function newPids(current: readonly number[], baseline: readonly number[]): number[] {
+  const prior = new Set(baseline);
+  return current.filter((pid) => !prior.has(pid));
+}
+
+/** Paths present in `current` but not in `baseline`. */
+export function newPaths(current: readonly string[], baseline: readonly string[]): string[] {
+  const prior = new Set(baseline);
+  return current.filter((p) => !prior.has(p));
+}
+
+/** Capture current leftover-probe state for later diffing. */
+export async function snapshotCleanupBaseline(probe: LeftoverProbe): Promise<CleanupBaseline> {
+  const groups = await probe.listProcesses();
+  const pidsByLabel: Record<string, number[]> = {};
+  for (const group of groups) {
+    pidsByLabel[group.label] = [...group.pids];
+  }
+  return {
+    pidsByLabel,
+    profileDirs: await probe.listProfileDirs(),
+  };
+}
+
+export type CleanupCheckOpts = {
+  /** Ignore PIDs / profile dirs already present in this snapshot. */
+  baseline?: CleanupBaseline;
+  /**
+   * When set, only report process leftovers whose PIDs appear here
+   * (runner-tracked drivers / children). Profile dirs still use the baseline diff.
+   */
+  trackedPids?: readonly number[];
+};
+
+/**
+ * Build a report from injectable process/fs probes (unit-testable on Linux).
+ * With a baseline, only new PIDs and new profile dirs count. With trackedPids,
+ * process leftovers are further restricted to that set.
+ */
+export async function checkCampaignCleanup(
+  probe: LeftoverProbe,
+  opts: CleanupCheckOpts = {},
+): Promise<CleanupReport> {
   const leftovers: string[] = [];
+  const baseline = opts.baseline;
+  const tracked = opts.trackedPids ? new Set(opts.trackedPids) : null;
   const groups = await probe.listProcesses();
   for (const group of groups) {
-    if (group.pids.length > 0) {
-      leftovers.push(`${group.label} pids ${group.pids.join(",")}`);
+    const prior = baseline?.pidsByLabel[group.label] ?? [];
+    let pids = newPids(group.pids, prior);
+    if (tracked) {
+      pids = pids.filter((pid) => tracked.has(pid));
+    }
+    if (pids.length > 0) {
+      leftovers.push(`${group.label} pids ${pids.join(",")}`);
     }
   }
-  for (const dir of await probe.listProfileDirs()) {
+  const dirs = newPaths(await probe.listProfileDirs(), baseline?.profileDirs ?? []);
+  for (const dir of dirs) {
     leftovers.push(`profile dir ${dir}`);
   }
   return { ok: leftovers.length === 0, leftovers };
@@ -193,18 +262,20 @@ export function listFirefoxProfileDirs(tmpdir = os.tmpdir()): string[] {
 
 /**
  * Default leftover probe used by bench:run after the last slot.
- * Looks for Chrome / Firefox / Safari / drivers by exact name, plus Firefox
- * automation profiles under the temp dir.
+ *
+ * Does not use bare `pgrep -x` for Chrome / Firefox / Safari (those catch any
+ * browser opened on the machine). Instead it looks for runner-spawned markers:
+ * chromedriver / geckodriver / safaridriver, Safari --automation, Firefox or
+ * Chrome holding a pretext-bench-* profile, plus leftover Firefox profile dirs.
  */
 export function defaultLeftoverProbe(exec: Exec, tmpdir = os.tmpdir()): LeftoverProbe {
   const names: Array<{ label: string; args: string[] }> = [
-    { label: "Google Chrome", args: ["-x", "Google Chrome"] },
-    { label: "firefox", args: ["-x", "firefox"] },
-    { label: "Safari", args: ["-x", "Safari"] },
     { label: "chromedriver", args: ["-x", "chromedriver"] },
     { label: "geckodriver", args: ["-x", "geckodriver"] },
     { label: "safaridriver", args: ["-x", "safaridriver"] },
     { label: "Safari --automation", args: safariAutomationPgrepArgs() },
+    { label: "Firefox (bench profile)", args: firefoxBenchProfilePgrepArgs(tmpdir) },
+    { label: "Chrome (bench profile)", args: chromeBenchProfilePgrepArgs(tmpdir) },
   ];
   return {
     async listProcesses() {

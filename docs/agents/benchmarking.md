@@ -29,7 +29,34 @@ pnpm results:log
 
 `pnpm bench:preview` serves `dist-bench` on `127.0.0.1:4321` with `--strictPort` (a busy port fails fast instead of falling through). The runner starts preview itself, pipes stderr, aborts if the process exits, and checks that the served `/bench-build.json` matches the local `dist-bench` marker before any browser launches. Preflight also refuses when port 4321 is already in use. You usually do not need to start preview by hand; if a stale server is left over, stop it (`astro preview stop` or free the port) before `bench:run`.
 
-For smoke campaigns prefer `--lengths 1000,5000` (not `10,100`): Firefox and Safari have 1 ms timer resolution, so tiny lengths often yield p50 = 0. After the campaign the runner reports leftover browsers, drivers, or `pretext-bench-ff-*` profile dirs if teardown missed anything.
+For smoke campaigns prefer `--lengths 1000,5000` (not `10,100`): Firefox and Safari have 1 ms timer resolution, so tiny lengths often yield p50 = 0. After the campaign the runner reports leftover **runner-spawned** drivers, Safari automation windows, or `pretext-bench-ff-*` / `pretext-bench-chrome-*` profile sessions (diffed against a pre-campaign PID snapshot), not every browser that happens to be open.
+
+### Duration budget and truncation
+
+`--max-duration-ms` is a **per-cell** timed-loop budget. One sample is a batch (default 1000 ops), so a slow cell can burn hundreds of milliseconds per sample. After Inter became self-hosted, a DOM-5000 sample is about 270–320 ms in Chrome/Firefox; with a 5 s budget that fits only ~16–19 samples.
+
+Before timing each cell, the harness estimates per-sample cost from warmup (median op time × batch size), or uses `--sample-cost-ms` when provided (`dom-5000=270,canvas-5000=40`). If requested `iterations` cannot fit:
+
+- the run log warns up front (and the cell/`notes` record the budget assessment)
+- for `kind=benchmark` or `calibration`, the cell refuses to start timing unless you pass `--allow-truncation`
+- `kind=smoke` / `exploratory` allow truncation by default
+
+Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
+
+```bash
+pnpm bench:run -- --kind smoke --browsers chrome,firefox,safari \
+  --repeats 1 --lengths 1000,5000 --warmup 50 --iterations 50 \
+  --max-duration-ms 5000 --allow-truncation --campaign smoke-<id>
+```
+
+To plan without relying on warmup alone, pass known costs:
+
+```bash
+pnpm bench:run -- --kind benchmark --sample-cost-ms dom-5000=320,dom-1000=65 \
+  --iterations 1000 --max-duration-ms 60000 ...
+# or accept truncation explicitly:
+pnpm bench:run -- --kind benchmark --allow-truncation --max-duration-ms 5000 ...
+```
 
 ## Idle windows
 
@@ -75,4 +102,4 @@ DevTools closed/open is a **heuristic** (outer−inner window deltas before and 
 - Chrome for Testing instead of stock Chrome
 - Driver binaries or Firefox profile directories
 
-Percentile policy lives in `src/lib/results/policy.ts`: p95 only at n≥100, p99 only at n≥500, truncated cells get p50 only. Do not duplicate those constants.
+Percentile policy lives in `src/lib/results/policy.ts`: p95 only at n≥100, p99 only at n≥500, truncated cells get p50 only. Run records must not store disallowed percentiles (`policySummary` at creation; Zod refinement on parse). Do not duplicate those constants.

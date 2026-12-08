@@ -19,6 +19,13 @@ export type RunOpts = {
   /** CSS font shorthand. Only settable through run(), never through the query string. */
   font?: string;
   label?: string;
+  /**
+   * When false, refuse to time a cell whose requested n cannot fit maxDurationMs.
+   * Only settable through run() / the Mac runner, never through the query string.
+   */
+  allowTruncation?: boolean;
+  /** Explicit per-sample costs (ms) keyed by cell key. Runner / tests only. */
+  sampleCostMsByKey?: Record<string, number>;
 };
 
 export type BenchStatus = "idle" | "running" | "done" | "error";

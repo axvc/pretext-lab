@@ -15,6 +15,10 @@ import {
   INTER_FONT_VERSION,
   benchFontHostFields,
 } from "../../src/lib/bench/font";
+import {
+  assessPlanBudgets,
+  parseSampleCostMs,
+} from "../../src/lib/bench/budget";
 import { CAMPAIGN_ID_RE, RUN_KINDS, type RunKind } from "../../src/lib/results/schema";
 import { evaluateAcceptance } from "../../src/lib/results/accept";
 import { canaryDriftPct } from "../../src/lib/results/policy";
@@ -46,6 +50,7 @@ import {
   checkCampaignCleanup,
   defaultLeftoverProbe,
   formatCleanupLeftovers,
+  snapshotCleanupBaseline,
 } from "./teardown";
 import type { BrowserName } from "./types";
 
@@ -61,7 +66,11 @@ type RunOptsPage = {
   maxDurationMs: number;
   cooldownMs: number;
   label?: string;
+  allowTruncation?: boolean;
+  sampleCostMsByKey?: Record<string, number>;
 };
+
+const DEFAULT_STRATEGIES = ["dom", "canvas", "pretext"] as const;
 
 const ALL_BROWSERS: BrowserName[] = ["chrome", "firefox", "safari"];
 
@@ -293,6 +302,8 @@ async function main(): Promise<void> {
       "cooldown-ms": { type: "string", default: "500" },
       "between-runs-ms": { type: "string", default: "30000" },
       "batch-size": { type: "string" },
+      "sample-cost-ms": { type: "string" },
+      "allow-truncation": { type: "boolean", default: false },
       seed: { type: "string" },
       campaign: { type: "string" },
       kind: { type: "string", default: "benchmark" },
@@ -307,7 +318,22 @@ async function main(): Promise<void> {
   });
 
   if (values.help) {
-    console.log("Usage: pnpm bench:run -- --experiment 01-single-measurement --browsers safari,chrome,firefox --campaign <id> ...");
+    console.log(`Usage: pnpm bench:run -- --experiment 01-single-measurement --browsers safari,chrome,firefox --campaign <id> ...
+
+Duration budget:
+  --max-duration-ms <n>     Per-cell timed-loop budget (default 60000)
+  --sample-cost-ms k=ms,... Explicit per-sample costs for preflight planning
+                            (e.g. dom-5000=270,canvas-5000=40). Without this,
+                            each cell estimates cost from warmup before timing.
+  --allow-truncation        Proceed when requested n cannot fit the budget.
+                            Required for kind=benchmark/calibration when a cell
+                            would truncate; smoke/exploratory allow truncation
+                            by default.
+
+Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
+  pnpm bench:run -- --kind smoke --browsers chrome,firefox,safari \\
+    --repeats 1 --lengths 1000,5000 --warmup 50 --iterations 50 \\
+    --max-duration-ms 5000 --allow-truncation --campaign smoke-<id>`);
     process.exit(0);
   }
 
@@ -336,8 +362,45 @@ async function main(): Promise<void> {
   const headless = Boolean(values.headless);
   const experiment = values.experiment!;
   const root = process.cwd();
+  let sampleCostMsByKey: Record<string, number> = {};
+  try {
+    sampleCostMsByKey = Object.fromEntries(parseSampleCostMs(values["sample-cost-ms"]));
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
+  const allowTruncation =
+    Boolean(values["allow-truncation"]) || kind === "smoke" || kind === "exploratory";
+  const hasExplicitSampleCosts = Object.keys(sampleCostMsByKey).length > 0;
 
-  console.log(`seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless}`);
+  console.log(
+    `seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation}`,
+  );
+
+  // Static budget preflight when --sample-cost-ms is provided.
+  const planKeys = lengths.flatMap((len) =>
+    DEFAULT_STRATEGIES.map((strategy) => `${strategy}-${len}`),
+  );
+  const planWithCosts = planKeys
+    .filter((key) => sampleCostMsByKey[key] !== undefined)
+    .map((key) => ({ key, sampleMs: sampleCostMsByKey[key]! }));
+  if (planWithCosts.length > 0) {
+    const assessments = assessPlanBudgets(planWithCosts, iterations, maxDurationMs);
+    for (const a of assessments) {
+      if (!a.wouldTruncate || !a.warning) continue;
+      console.warn(`warn: ${a.warning}`);
+      if (!allowTruncation) {
+        console.error(
+          `fail: ${a.warning}; pass --allow-truncation to accept truncation, or raise --max-duration-ms`,
+        );
+        process.exit(2);
+      }
+    }
+  } else if (!allowTruncation) {
+    console.log(
+      "budget: no --sample-cost-ms; each cell will estimate from warmup and refuse timing if n cannot fit",
+    );
+  }
 
   const preflight = await runPreflight({
     kind,
@@ -358,6 +421,13 @@ async function main(): Promise<void> {
 
   const buildMarker = preflight.build as BuildMarker;
   const machineLabel = preflight.machineLabel;
+
+  const leftoverProbe = defaultLeftoverProbe(realExec);
+  const cleanupBaseline = await snapshotCleanupBaseline(leftoverProbe);
+  console.log(
+    `cleanup baseline: ${Object.values(cleanupBaseline.pidsByLabel).flat().length} pids, ` +
+      `${cleanupBaseline.profileDirs.length} profile dirs`,
+  );
 
   // caffeinate tied to this process (macOS only)
   let caffeinate: ChildProcess | undefined;
@@ -535,6 +605,7 @@ async function main(): Promise<void> {
               ...(batchSize !== undefined ? { batchSize } : {}),
               maxDurationMs,
               cooldownMs,
+              allowTruncation: true,
               label: `${campaignId}:canary-start`,
             };
             const canaryStartPage = await runPage(handle.browser, canaryOpts);
@@ -548,6 +619,8 @@ async function main(): Promise<void> {
               ...(batchSize !== undefined ? { batchSize } : {}),
               maxDurationMs,
               cooldownMs,
+              allowTruncation,
+              ...(hasExplicitSampleCosts ? { sampleCostMsByKey } : {}),
               label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
             };
             const page = await runPage(handle.browser, mainOpts);
@@ -582,12 +655,22 @@ async function main(): Promise<void> {
             const browserPreexisted = false; // preflight refused if it did
             const devtools = evaluateDevtools(beforeDev, afterDev, browserPreexisted);
 
+            const budgetWarnings: string[] = [];
+            for (const cell of (page as { cells?: Array<{ budget?: { wouldTruncate?: boolean; warning?: string | null } }> }).cells ?? []) {
+              if (cell.budget?.wouldTruncate && cell.budget.warning) {
+                budgetWarnings.push(cell.budget.warning);
+                console.warn(`warn: ${cell.budget.warning}`);
+              }
+            }
+
             const notesParts = [
               `windowSize=1280x900`,
               `devtoolsHeuristic=outer-inner delta; closed only when stable and no pre-existing browser`,
               `slot=${slot.browser}#${slot.repeat}`,
               `seed=${seed}`,
               `interFont=${INTER_FONT_SOURCE}@${INTER_FONT_VERSION}`,
+              `allowTruncation=${allowTruncation}`,
+              ...budgetWarnings.map((w) => `budget:${w}`),
             ];
 
             const record = buildRunRecord({
@@ -716,7 +799,11 @@ async function main(): Promise<void> {
       );
     }
 
-    const cleanup = await checkCampaignCleanup(defaultLeftoverProbe(realExec));
+    // Baseline ignores processes that were already running; the probe itself only
+    // matches runner markers (drivers, Safari --automation, pretext-bench-* profiles).
+    const cleanup = await checkCampaignCleanup(leftoverProbe, {
+      baseline: cleanupBaseline,
+    });
     if (!cleanup.ok) {
       console.warn("warn: post-campaign leftovers detected:");
       for (const line of formatCleanupLeftovers(cleanup)) {
@@ -724,7 +811,9 @@ async function main(): Promise<void> {
       }
       exitCode = exitCode === 0 ? 1 : exitCode;
     } else {
-      console.log("cleanup: no leftover browsers, drivers, or pretext-bench-ff-* dirs");
+      console.log(
+        "cleanup: no leftover runner-spawned drivers, bench-profile browsers, or pretext-bench-ff-* dirs",
+      );
     }
 
     console.log("Next: pnpm results:check <file>, then results:add.");

@@ -21,10 +21,17 @@ export function compare<K extends string>(
   }
 
   let baseline: K = first[0];
-  let baselineValue: number = first[1][metric];
+  const firstMetric = first[1][metric];
+  if (firstMetric === undefined) {
+    throw new Error(`compare: baseline summary is missing metric ${metric}`);
+  }
+  let baselineValue: number = firstMetric;
 
   for (const [name, summary] of entries) {
     const value = summary[metric];
+    if (value === undefined) {
+      throw new Error(`compare: summary ${String(name)} is missing metric ${metric}`);
+    }
     if (value > baselineValue) {
       baseline = name;
       baselineValue = value;
@@ -33,7 +40,11 @@ export function compare<K extends string>(
 
   const ratios = {} as Record<K, number>;
   for (const [name, summary] of entries) {
-    ratios[name] = baselineValue / summary[metric];
+    const value = summary[metric];
+    if (value === undefined) {
+      throw new Error(`compare: summary ${String(name)} is missing metric ${metric}`);
+    }
+    ratios[name] = baselineValue / value;
   }
 
   return { baseline, metric, ratios };

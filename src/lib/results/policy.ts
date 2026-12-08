@@ -21,6 +21,37 @@ export function reportable(summary: { n: number } | null, truncated: boolean): R
   };
 }
 
+type SummaryLike = {
+  p50: number;
+  p95?: number;
+  p99?: number;
+  mean: number;
+  stdDev: number;
+  min: number;
+  max: number;
+  n: number;
+};
+
+/**
+ * Strip p95/p99 that the percentile policy does not allow into storage.
+ * Truncated cells keep p50 only; otherwise p95 at n>=100, p99 at n>=500.
+ * Key order matches SummarySchema so JSON hashes (run ids) stay stable across parse.
+ */
+export function policySummary<T extends SummaryLike>(summary: T, truncated: boolean): T {
+  const r = reportable(summary, truncated);
+  const next = {
+    p50: summary.p50,
+    ...(r.p95 && summary.p95 !== undefined ? { p95: summary.p95 } : {}),
+    ...(r.p99 && summary.p99 !== undefined ? { p99: summary.p99 } : {}),
+    mean: summary.mean,
+    stdDev: summary.stdDev,
+    min: summary.min,
+    max: summary.max,
+    n: summary.n,
+  };
+  return next as T;
+}
+
 export function canaryDriftPct(canary: { startP50: number; endP50: number }): number {
   return (Math.abs(canary.endP50 - canary.startP50) / canary.startP50) * 100;
 }

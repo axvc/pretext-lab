@@ -16,7 +16,8 @@ const env = {
 const cell: CellResult = {
   key: "dom-10", strategy: "dom", length: 10, setupMs: 0, batchSize: 1000,
   samples: [0.01, 0.02], nSamples: 2, truncated: true,
-  summary: { p50: 0.015, p95: 0.02, p99: 0.02, mean: 0.015, stdDev: 0.005, min: 0.01, max: 0.02, n: 2 },
+  // Truncated: storage keeps p50 only (policy applied again in buildPageRunRecord).
+  summary: { p50: 0.015, mean: 0.015, stdDev: 0.005, min: 0.01, max: 0.02, n: 2 },
   error: null,
 };
 

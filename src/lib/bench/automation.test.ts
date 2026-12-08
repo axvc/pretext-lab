@@ -10,6 +10,7 @@ function setup(run?: BenchAdapter["run"]) {
     {
       experiment: "t",
       run: run ?? (async () => fakeRecord),
+      estimateBudgets: async () => [],
       probeTextWidths: async () => ({ dom: 100, canvas: 100, serif: 80, sans: 90, delta: 0 }),
     },
     target,

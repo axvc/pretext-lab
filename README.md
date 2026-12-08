@@ -75,7 +75,7 @@ runner:
 
 - `runBench(fn, opts)` — async; runs `warmup` untimed calls, then up to
   `iterations` timed calls, breaking early at `maxDurationMs`.
-- `summarize(timings)` — `{ p50, p95, p99, mean, stdDev, min, max, n }`.
+- `summarize(timings)` — `{ p50, p95, p99, mean, stdDev, min, max, n }` (storage then applies percentile policy via `policySummary`).
 - `compare(results, opts)` — picks the slowest entry as baseline, returns
   ratios so faster candidates read as "X times faster than baseline".
 

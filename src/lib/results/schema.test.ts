@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import type { PageRunRecord } from "../bench/record";
 import { PageRunRecordSchema, parsePageRunRecord, parseRunRecord, type PageRunRecordInput } from "./schema";
-import { pageRecord, runRecord } from "./testing";
+import { cell, pageRecord, runRecord } from "./testing";
 
 // Compile-time tripwire: if PageRunRecord changes shape, this stops type-checking
 // and the schema must be updated in the same PR.
@@ -40,6 +40,57 @@ describe("PageRunRecord schema", () => {
     const page = { ...pageRecord(), futureField: { a: 1 } };
     const result = parsePageRunRecord(page);
     expect(result.ok && (result.value as Record<string, unknown>).futureField).toEqual({ a: 1 });
+  });
+});
+
+describe("percentile policy in summary storage", () => {
+  it("accepts n=99 without p95/p99 and rejects when they are present", () => {
+    const okPage = pageRecord([cell("dom", 100, 0.2, 99)]);
+    expect(okPage.cells[0]!.summary).not.toHaveProperty("p95");
+    expect(parsePageRunRecord(okPage).ok).toBe(true);
+
+    const bad = pageRecord([cell("dom", 100, 0.2, 99)]);
+    bad.cells[0]!.summary = {
+      ...bad.cells[0]!.summary!,
+      p95: 0.3,
+      p99: 0.4,
+    };
+    const result = parsePageRunRecord(bad);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.errors.join("\n")).toMatch(/p95 must be omitted/);
+  });
+
+  it("requires p95 at n=100 and still omits p99 until n=500", () => {
+    const at100 = pageRecord([cell("dom", 100, 0.2, 100)]);
+    expect(at100.cells[0]!.summary).toMatchObject({ p95: expect.any(Number) });
+    expect(at100.cells[0]!.summary).not.toHaveProperty("p99");
+    expect(parsePageRunRecord(at100).ok).toBe(true);
+
+    const missingP95 = pageRecord([cell("dom", 100, 0.2, 100)]);
+    const { p95: _drop, ...rest } = missingP95.cells[0]!.summary!;
+    missingP95.cells[0]!.summary = rest;
+    expect(parsePageRunRecord(missingP95).ok).toBe(false);
+
+    const at499 = pageRecord([cell("dom", 100, 0.2, 499)]);
+    expect(at499.cells[0]!.summary).not.toHaveProperty("p99");
+    expect(parsePageRunRecord(at499).ok).toBe(true);
+
+    const at500 = pageRecord([cell("dom", 100, 0.2, 500)]);
+    expect(at500.cells[0]!.summary).toMatchObject({ p95: expect.any(Number), p99: expect.any(Number) });
+    expect(parsePageRunRecord(at500).ok).toBe(true);
+  });
+
+  it("allows only p50 on truncated cells", () => {
+    const truncated = pageRecord([cell("dom", 100, 0.2, 1000, true)]);
+    expect(truncated.cells[0]!.summary).not.toHaveProperty("p95");
+    expect(truncated.cells[0]!.summary).not.toHaveProperty("p99");
+    expect(parsePageRunRecord(truncated).ok).toBe(true);
+
+    truncated.cells[0]!.summary = {
+      ...truncated.cells[0]!.summary!,
+      p95: 0.3,
+    };
+    expect(parsePageRunRecord(truncated).ok).toBe(false);
   });
 });
 

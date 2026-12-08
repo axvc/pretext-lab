@@ -1,3 +1,4 @@
+import { policySummary } from "../results/policy";
 import { BENCH_FONT, BENCH_LINE_HEIGHT_PX } from "./font";
 import { fnv1a64 } from "./hash";
 import { BENCH_DEFAULTS } from "./run-bench";
@@ -50,6 +51,7 @@ export type PageRunRecord = {
     truncated: boolean;
     summary: BenchSummary | null;
     error: { name: string; message: string } | null;
+    budget?: CellResult["budget"];
   }>;
 };
 
@@ -106,8 +108,9 @@ export function buildPageRunRecord(input: {
       samples: cell.samples,
       nSamples: cell.nSamples,
       truncated: cell.truncated,
-      summary: cell.summary,
+      summary: cell.summary ? policySummary(cell.summary, cell.truncated) : null,
       error: cell.error,
+      ...(cell.budget ? { budget: cell.budget } : {}),
     })),
   };
 }

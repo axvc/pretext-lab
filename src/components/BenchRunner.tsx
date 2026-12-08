@@ -13,6 +13,7 @@ import { buildPageRunRecord, type PageRunRecord } from "@/lib/bench/record";
 import {
   cellKey,
   errorMessage,
+  estimateSessionBudgets,
   runSession,
   runStrategyCells,
   strategyMap,
@@ -166,6 +167,9 @@ export function BenchRunner({
       maxDurationMs: opts.maxDurationMs,
       cooldownMs: opts.cooldownMs,
       font: opts.font,
+      allowTruncation: opts.allowTruncation,
+      sampleCostMsByKey: opts.sampleCostMsByKey,
+      upfrontBudget: opts.upfrontBudget,
     };
     const total = config.lengths.length * config.strategies.length;
     let done = 0;
@@ -182,6 +186,9 @@ export function BenchRunner({
         onCellDone: () => {
           done += 1;
           signals.onProgress({ done, total, current: null });
+        },
+        onBudget: (a) => {
+          if (a.warning) console.warn(a.warning);
         },
       });
       const record = buildPageRunRecord({
@@ -214,6 +221,26 @@ export function BenchRunner({
     const api = installBenchApi({
       experiment,
       run: (opts, signals) => executeRef.current(opts, signals),
+      estimateBudgets: async (opts = {}) => {
+        const config: SessionConfig = {
+          ...baseConfig(),
+          lengths: opts.lengths ?? textLengths,
+          strategies: opts.strategies ?? strategies,
+          warmup: opts.warmup ?? warmup,
+          iterations: opts.iterations ?? iterations,
+          batchSize: opts.batchSize,
+          maxDurationMs: opts.maxDurationMs,
+          cooldownMs: opts.cooldownMs,
+          font: opts.font,
+          allowTruncation: opts.allowTruncation,
+          sampleCostMsByKey: opts.sampleCostMsByKey,
+        };
+        return estimateSessionBudgets(config, {
+          onBudget: (a) => {
+            if (a.warning) console.warn(a.warning);
+          },
+        });
+      },
       // Real DOM/canvas paths (same helpers as the strategies) after ensureBenchFont.
       probeTextWidths: (sample) => probeDomCanvasParity(sample),
     });

@@ -15,6 +15,7 @@ import { sleep } from "./deadline";
 import { realExec } from "./exec";
 import { createProfileDir } from "./firefox-profile";
 import {
+  CHROME_PROFILE_PREFIX,
   findPidsWithPgrep,
   firefoxPgrepArgs,
   firefoxProfileTmpPrefix,
@@ -183,7 +184,8 @@ async function launchChrome(
   }
   const driverBin = opts.chromedriver ?? (existsSync(chromedriver) ? chromedriver : "chromedriver");
   const port = await freePort();
-  const profile = await mkdtemp(path.join(os.tmpdir(), "pretext-bench-chrome-"));
+  // Prefix must match CHROME_PROFILE_PREFIX so leftover probes find runner Chrome.
+  const profile = await mkdtemp(path.join(os.tmpdir(), CHROME_PROFILE_PREFIX));
   const driver = spawnTracked(driverBin, [`--port=${port}`]);
   await waitForTcp("127.0.0.1", port, 30_000);
 

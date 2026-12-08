@@ -1,3 +1,4 @@
+import type { CellBudgetAssessment } from "./budget";
 import type { PageRunRecord } from "./record";
 import type { StrategyName } from "./strategies/types";
 
@@ -19,6 +20,16 @@ export type RunOpts = {
   /** CSS font shorthand. Only settable through run(), never through the query string. */
   font?: string;
   label?: string;
+  /**
+   * When false, refuse to time a cell whose requested n cannot fit maxDurationMs,
+   * or whose sample cost cannot be verified.
+   * Only settable through run() / the Mac runner, never through the query string.
+   */
+  allowTruncation?: boolean;
+  /** Explicit per-sample costs (ms) keyed by cell key. Runner / tests only. */
+  sampleCostMsByKey?: Record<string, number>;
+  /** When true, estimate every cell before any timed samples. */
+  upfrontBudget?: boolean;
 };
 
 export type BenchStatus = "idle" | "running" | "done" | "error";
@@ -41,6 +52,11 @@ export type BenchApi = {
   readonly result: PageRunRecord | null;
   /** Starts a run through the same code path as the UI button. Throws if a run is in progress. */
   run(opts?: RunOpts): Promise<PageRunRecord>;
+  /**
+   * Estimate every planned cell's sample cost without timed samples.
+   * Used by the Mac runner so Node can log budget warnings before any timing.
+   */
+  estimateBudgets(opts?: RunOpts): Promise<CellBudgetAssessment[]>;
   /** Resolves with the next finished record (or the last one if already done). Rejects on a failed run. */
   whenDone(): Promise<PageRunRecord>;
   /**
@@ -53,6 +69,7 @@ export type BenchApi = {
 export type BenchAdapter = {
   experiment: string;
   run(opts: RunOpts, signals: { onProgress: (progress: BenchProgress) => void }): Promise<PageRunRecord>;
+  estimateBudgets(opts?: RunOpts): Promise<CellBudgetAssessment[]>;
   probeTextWidths(sample?: string): Promise<TextWidthParity>;
 };
 
@@ -100,6 +117,9 @@ export function installBenchApi(
       return new Promise<PageRunRecord>((resolve, reject) => {
         waiters.push({ resolve, reject });
       });
+    },
+    estimateBudgets(opts = {}) {
+      return adapter.estimateBudgets(opts);
     },
     probeTextWidths(sample) {
       return adapter.probeTextWidths(sample);

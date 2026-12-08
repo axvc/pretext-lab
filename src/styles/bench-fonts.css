@@ -1,0 +1,8 @@
+/* Bench / experiment pages only. Does not change site body typography. */
+@font-face {
+  font-family: "Inter";
+  font-style: normal;
+  font-weight: 400;
+  font-display: block;
+  src: url("/fonts/inter/Inter-Regular.woff2") format("woff2");
+}

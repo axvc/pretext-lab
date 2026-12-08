@@ -1,3 +1,4 @@
+import { ensureBenchFont } from "./font";
 import { BENCH_DEFAULTS, runBench } from "./run-bench";
 import { summarize } from "./summarize";
 import { loremOfLength } from "./text-fixtures";
@@ -91,10 +92,13 @@ export function waitForIdle(): Promise<void> {
   });
 }
 
+/**
+ * Gate before timing: load Inter explicitly and verify it resolved.
+ * `document.fonts.ready` alone is not enough (a hidden bench node can trigger
+ * the fetch only after insertion; Safari may keep fallback widths until load).
+ */
 export async function waitForFonts(): Promise<void> {
-  if (typeof document !== "undefined" && "fonts" in document) {
-    await document.fonts.ready;
-  }
+  await ensureBenchFont();
 }
 
 function sleep(ms: number): Promise<void> {

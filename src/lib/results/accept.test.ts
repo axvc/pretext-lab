@@ -36,12 +36,32 @@ describe("evaluateAcceptance", () => {
     expect(result.warnings.join("\n")).toContain("pretext-100 has n=30");
   });
 
-  it("requires a resolved font or an explanatory note", () => {
+  it("hard-fails kind=benchmark when font.resolved is not true, even with notes", () => {
     const record = runRecord();
     record.host.font = { requested: "Inter", resolved: false };
-    expect(evaluateAcceptance(record).ok).toBe(false);
     record.notes = "Inter missing on this machine; fallback font used for all runs";
-    expect(evaluateAcceptance(record).ok).toBe(true);
+    const failed = evaluateAcceptance(record);
+    expect(failed.ok).toBe(false);
+    expect(failed.reasons).toContain("font.resolved is not true");
+  });
+
+  it("passes kind=benchmark when font.resolved is true", () => {
+    const record = runRecord();
+    record.host.font = {
+      requested: "Inter",
+      resolved: true,
+      source: "self-hosted",
+      version: "4.1",
+      sha256: "e06f6b1bc553aaea4e4668023ed0ab0a147129c3107f511bc7d03d361b0ae085",
+      widths: { inter: 200, serif: 180, sans: 190, mono: 170 },
+    };
+    expect(evaluateAcceptance(record)).toMatchObject({ ok: true, reasons: [] });
+  });
+
+  it("does not apply the benchmark font hard-fail to kind=calibration", () => {
+    const record = runRecord({ kind: "calibration" });
+    record.host.font = { requested: "Inter", resolved: false };
+    expect(evaluateAcceptance(record).reasons).not.toContain("font.resolved is not true");
   });
 
   it("never accepts smoke or exploratory runs", () => {

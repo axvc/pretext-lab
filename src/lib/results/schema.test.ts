@@ -48,6 +48,19 @@ describe("RunRecord schema", () => {
     expect(parseRunRecord(runRecord()).ok).toBe(true);
   });
 
+  it("still parses schemaVersion 1 records with only requested/resolved font fields", () => {
+    const record = runRecord();
+    record.host.font = { requested: "Inter", resolved: true };
+    expect(parseRunRecord(record).ok).toBe(true);
+  });
+
+  it("accepts structured self-hosted font fields including probe widths", () => {
+    const record = runRecord();
+    expect(record.host.font?.source).toBe("self-hosted");
+    expect(record.host.font?.widths?.inter).toBeGreaterThan(record.host.font!.widths!.serif);
+    expect(parseRunRecord(record).ok).toBe(true);
+  });
+
   it("rejects kind=benchmark in a dev build, with devtools open, or without the idle gate", () => {
     const dev = runRecord();
     dev.build.buildMode = "dev";

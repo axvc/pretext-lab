@@ -37,7 +37,14 @@ describe("buildRunRecord", () => {
         },
         devtools: "closed",
         idleGate: { status: "passed", rules: ["loadavg1<1.0"], failures: [] },
-        font: { requested: "Inter", resolved: true },
+        font: {
+          requested: "Inter",
+          resolved: true,
+          source: "self-hosted",
+          version: "4.1",
+          sha256: "e06f6b1bc553aaea4e4668023ed0ab0a147129c3107f511bc7d03d361b0ae085",
+          widths: { inter: 201.7, serif: 185.9, sans: 193.7, mono: 173.4 },
+        },
         load: {
           before: { loadavg1: 0.2, power: "AC", thermal: { throttled: false } },
           after: { loadavg1: 0.3, power: "AC", thermal: { throttled: false } },
@@ -63,6 +70,12 @@ describe("buildRunRecord", () => {
     if (parsed.ok) {
       expect(parsed.value.host.load).toBeDefined();
       expect(parsed.value.canary?.cell).toBe("canvas-5000");
+      expect(parsed.value.host.font).toMatchObject({
+        resolved: true,
+        source: "self-hosted",
+        version: "4.1",
+        widths: { inter: 201.7, serif: 185.9, sans: 193.7, mono: 173.4 },
+      });
     }
   });
 

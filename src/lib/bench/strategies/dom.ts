@@ -1,4 +1,4 @@
-import { BENCH_FONT } from "../font";
+import { BENCH_DOM_TYPOGRAPHY_RESET, BENCH_FONT } from "../font";
 import type { Strategy } from "./types";
 
 export const domStrategy: Strategy = {
@@ -20,6 +20,7 @@ export const domStrategy: Strategy = {
       visibility: "hidden",
       left: "-9999px",
       top: "0",
+      ...BENCH_DOM_TYPOGRAPHY_RESET,
     });
 
     return {

@@ -41,12 +41,12 @@ export function evaluateAcceptance(record: RunRecord): Acceptance {
     }
   }
 
-  const font = record.host.font;
-  if (!font || !font.resolved) {
-    if (record.notes.trim() === "") {
-      reasons.push("font.resolved is not true and notes do not explain it");
-    } else {
-      warnings.push("font did not resolve; accepted on the strength of the notes");
+  // kind=benchmark: unresolved Inter is a hard failure. Notes are not a bypass.
+  // (No documented override field exists; do not invent a free-text escape hatch.)
+  if (record.kind === "benchmark") {
+    const font = record.host.font;
+    if (!font || font.resolved !== true) {
+      reasons.push("font.resolved is not true");
     }
   }
 

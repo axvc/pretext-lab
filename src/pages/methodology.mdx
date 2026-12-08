@@ -68,6 +68,20 @@ Cross-browser benchmarks always report **three columns**: Chrome
 engines have different cost models. Averaging across them produces
 numbers that describe no real browser.
 
+## Benchmark font
+
+Timed work uses `16px "Inter"`. Experiment and probe pages self-host a static
+Inter Regular (weight 400) woff2 from the official rsms/inter 4.1 release under
+`/fonts/inter/`, with the SIL Open Font License file beside it. The harness
+calls `document.fonts.load` for that face and checks `document.fonts.check`
+before any timing; a failed check marks the run font-unresolved and is a hard
+acceptance failure for `kind=benchmark`. DOM bench nodes reset inherited
+`font-feature-settings`, `font-variant`, `font-kerning`, `text-rendering`,
+`letter-spacing`, and `font-optical-sizing` so widths match canvas and Pretext.
+Each run record stores `host.font` with requested family, resolved flag,
+`source: "self-hosted"`, version, SHA-256 of the woff2, and a canvas width
+probe against Inter, serif, sans-serif, and monospace.
+
 ## Build conditions
 
 Published Chrome and Safari numbers for Experiment 01 come from a

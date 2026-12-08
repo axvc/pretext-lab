@@ -29,10 +29,12 @@ export const BULK_SHALLOW_TARGET_N = PERCENTILE_POLICY.p95MinN;
 
 /**
  * Hard cell wall-clock ceiling (AXV-523 DoD / AXV-758). A cell that cannot
- * finish its timed sampling loop inside this window stops and records
- * `didNotConverge`. The clock is runBench's wall clock: afterSample restore
- * is outside each sample timer but still advances this clock, so restore time
- * counts toward the stop.
+ * finish inside this window stops and records `didNotConverge`.
+ *
+ * The clock starts at the cell's pre-timing measurement work (re-layout
+ * establish + estimate/warmup, including afterSample restore) and continues
+ * through the timed sampling loop. Restore is outside each sample timer but
+ * still advances this clock.
  */
 export const BULK_NON_CONVERGENCE_MS = 30_000;
 

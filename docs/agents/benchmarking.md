@@ -154,17 +154,19 @@ Four series: `dom-batched`, `dom-thrashed`, `canvas`, `pretext`.
 - `batchSize` is always `1` (one sample = one pass over N paragraphs).
 - Target depth comes from `chooseBulkSamplingTier(estimatedPassMs, budgetMs)` in `src/lib/bench/bulk-sampling.ts`: prefer ≥500 passes (p50/p95/p99) when they fit; else ≥100 (p50/p95); else whatever fits the budget. The tier is chosen from measured pass cost and budget, not from N alone.
 - Omit `iterations` / `maxDurationMs` on `runBulk` / `?auto=1&mode=bulk` so `planBulkSampling` decides. Passing them overrides the tier plan (recorded as `samplingTier: overridden:…`).
-- `resolveBulkDurationBudget` raises `maxDurationMs` from N and estimated cost so large N is not clipped by the Exp 01 5 s default, then clamps to `BULK_NON_CONVERGENCE_MS` (30 s, AXV-758). Overrides may only lower that ceiling (smoke). AXV-757 warn / refuse still applies: when `allowTruncation: false`, the harness estimates every cell first and refuses before any timed sample. The `/bench/bulk` page defaults `allowTruncation` to `true` for smoke; Mac benchmark campaigns must pass `false`.
+- `resolveBulkDurationBudget` raises `maxDurationMs` from N and estimated cost so large N is not clipped by the Exp 01 5 s default, then clamps to `BULK_NON_CONVERGENCE_MS` (30 s, AXV-758). Overrides may only lower that ceiling (smoke). AXV-757 warn / refuse still applies for unknown cost and for short smoke budgets that cannot fit the requested n. The `/bench/bulk` page defaults `allowTruncation` to `true` for smoke; Mac benchmark campaigns must pass `false`.
 
 ### 30 s non-convergence (AXV-758)
 
 AXV-523 requires that at large N a cell either finishes or honestly reports that it did not converge within 30 s.
 
-- The stop uses `runBench`'s wall clock for the timed sampling loop (`maxDurationMs`, capped at 30 s).
-- `afterSample` restore (re-layout 480→600) is outside each sample timer, so it is not charged to `samples` / `totalTimedMs`, but it still advances the wall clock. **Restore time counts toward the 30 s stop.**
-- When the cell stops under that 30 s rule without finishing its target n, the record sets `didNotConverge: true` (and `truncated: true` when any timed samples exist). Short smoke budgets below 30 s that stop early stay ordinary `truncated` with `didNotConverge: false`.
-- If a single estimated pass is already ≥ 30 s, the harness does not start the timed loop: `didNotConverge: true`, `nSamples: 0`, `error.name: "DidNotConverge"`.
-- Bulk timed loops set `yieldBetweenSamples` so each sample is followed by a macrotask gap. That makes a completed 30 s stop observable to WebDriver. A single synchronous `measureAll` that itself runs longer than 30 s can still block the driver until that call returns; the estimate gate above is what avoids starting such a sample when the cost is already known.
+- **What the 30 s window includes.** The cell wall clock starts at pre-timing measurement work for that cell (re-layout establish, then estimate/warmup passes) and continues through the timed sampling loop. `prepareForTexts` is outside the window. `afterSample` restore (re-layout 480→600) is outside each sample timer, so it is not charged to `samples` / `totalTimedMs`, but it still advances the cell wall clock. **Restore time counts toward the 30 s stop**, including during estimate.
+- Estimate aborts further warmup once a single measure is ≥ 30 s or the cell wall (including restore) has already reached 30 s. It does not start another pass after the window is gone. A single synchronous `measureAll` longer than 30 s still cannot be interrupted mid-call.
+- Remaining cell wall becomes the timed-loop `maxDurationMs`, so new timed samples are not started after 30 s.
+- `didNotConverge: true` when the **cell wall** is ≥ 30 s after the cell stops, even if a reduced/capped target n finished, and even if the last sample completed the target. Short smoke budgets below 30 s that stop early stay ordinary `truncated` with `didNotConverge: false`. A capped cell that truly finishes inside 30 s is not marked non-converged merely because n is small.
+- If the cell cannot start useful timed work under the 30 s rule: `didNotConverge: true`, `nSamples: 0`, `error.name: "DidNotConverge"`.
+- When `allowTruncation: false`, a 30 s non-convergence budget refusal records `didNotConverge` on that cell and continues the session. Unrelated AXV-757 refusals (unknown sample cost, or a short override budget that cannot fit the requested n) still abort the session before timing.
+- Bulk timed loops set `yieldBetweenSamples` so each sample is followed by a macrotask gap. That makes a completed 30 s stop observable to WebDriver.
 - Percentile policy is unchanged: non-converged / truncated cells keep p50 only.
 
 ### Per-cell output

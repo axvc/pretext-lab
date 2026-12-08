@@ -1,7 +1,6 @@
 import { clearCache } from "@chenglou/pretext";
 import {
   assessCellBudget,
-  budgetRequiresAllowTruncation,
   type CellBudgetAssessment,
 } from "./budget";
 import {
@@ -267,11 +266,44 @@ function defaultConfig(partial: BulkSessionConfig): Required<
   };
 }
 
+export type EstimatePassResult = {
+  estimatedPassMs: number | null;
+  /**
+   * True when estimate stopped early because a single pass or the cell wall
+   * (including afterSample) already met the 30 s non-convergence limit.
+   */
+  abortedForNonConvergence: boolean;
+};
+
+function medianPositive(walls: readonly number[]): number | null {
+  const positive = walls.filter((w) => Number.isFinite(w) && w > 0);
+  if (positive.length === 0) return null;
+  const sorted = [...positive].sort((a, b) => a - b);
+  const mid = Math.floor(sorted.length / 2);
+  return sorted.length % 2 === 1
+    ? sorted[mid]!
+    : (sorted[mid - 1]! + sorted[mid]!) / 2;
+}
+
+/**
+ * True when a budget refusal is the AXV-758 30 s rule (record didNotConverge
+ * and continue), not an unrelated AXV-757 refuse (unknown cost, or a short
+ * smoke budget that cannot fit the requested n).
+ */
+export function isBulkNonConvergenceBudget(a: CellBudgetAssessment): boolean {
+  if (a.sampleMs !== null && a.sampleMs >= BULK_NON_CONVERGENCE_MS) return true;
+  if (a.wouldTruncate && a.maxDurationMs >= BULK_NON_CONVERGENCE_MS) return true;
+  return false;
+}
+
 /**
  * Estimate one measureAll pass for budgeting (full-batch wall with batchSize 1).
  * `after` runs outside each timed wall sample (re-layout width restore).
- * When a single pass already meets `abortIfPassExceedsMs`, stop further warmup
- * so a hopeless N=10000 cell does not burn minutes before recording non-convergence.
+ *
+ * Aborts further warmup when:
+ * - a single measure (not including after) is already >= abortIfPassExceedsMs, or
+ * - the cell wall from `cellWallStart` (including afterSample) meets cellWallLimitMs.
+ * Does not start another pass once the cell wall is already gone.
  */
 async function estimatePassMs(
   measure: () => void,
@@ -281,38 +313,73 @@ async function estimatePassMs(
     now: () => number;
     after?: () => void;
     abortIfPassExceedsMs?: number;
+    cellWallStart?: number;
+    cellWallLimitMs?: number;
   },
-): Promise<number | null> {
-  if (opts.explicit !== undefined) return opts.explicit;
+): Promise<EstimatePassResult> {
+  if (opts.explicit !== undefined) {
+    const pass = opts.explicit;
+    const aborted =
+      (Number.isFinite(pass) && pass > 0 && opts.abortIfPassExceedsMs !== undefined
+        ? pass >= opts.abortIfPassExceedsMs
+        : false) ||
+      (opts.cellWallStart !== undefined &&
+        opts.cellWallLimitMs !== undefined &&
+        opts.now() - opts.cellWallStart >= opts.cellWallLimitMs);
+    return { estimatedPassMs: pass, abortedForNonConvergence: aborted };
+  }
+
   const walls: number[] = [];
   const warm = Math.max(1, opts.warmup);
   const abortAt = opts.abortIfPassExceedsMs;
-  for (let i = 0; i < warm; i++) {
+  const cellStart = opts.cellWallStart;
+  const cellLimit = opts.cellWallLimitMs;
+  const cellExceeded = (): boolean =>
+    cellStart !== undefined &&
+    cellLimit !== undefined &&
+    opts.now() - cellStart >= cellLimit;
+
+  const runOne = (): { passElapsed: number; aborted: boolean } => {
+    if (cellExceeded()) {
+      return { passElapsed: 0, aborted: true };
+    }
     const t0 = opts.now();
     measure();
-    const elapsed = opts.now() - t0;
-    walls.push(elapsed);
+    const passElapsed = opts.now() - t0;
+    walls.push(passElapsed);
     opts.after?.();
-    if (abortAt !== undefined && elapsed >= abortAt) {
-      return elapsed;
+    if (abortAt !== undefined && passElapsed >= abortAt) {
+      return { passElapsed, aborted: true };
+    }
+    if (cellExceeded()) {
+      return { passElapsed, aborted: true };
+    }
+    return { passElapsed, aborted: false };
+  };
+
+  for (let i = 0; i < warm; i++) {
+    const step = runOne();
+    if (step.aborted) {
+      return {
+        estimatedPassMs: medianPositive(walls) ?? (step.passElapsed > 0 ? step.passElapsed : null),
+        abortedForNonConvergence: true,
+      };
     }
   }
+
   // One dedicated full pass for the estimate (matches runBench full-batch probe).
-  const t0 = opts.now();
-  measure();
-  const elapsed = opts.now() - t0;
-  walls.push(elapsed);
-  opts.after?.();
-  if (abortAt !== undefined && elapsed >= abortAt) {
-    return elapsed;
+  const last = runOne();
+  if (last.aborted) {
+    return {
+      estimatedPassMs: medianPositive(walls) ?? (last.passElapsed > 0 ? last.passElapsed : null),
+      abortedForNonConvergence: true,
+    };
   }
-  const positive = walls.filter((w) => Number.isFinite(w) && w > 0);
-  if (positive.length === 0) return null;
-  const sorted = [...positive].sort((a, b) => a - b);
-  const mid = Math.floor(sorted.length / 2);
-  return sorted.length % 2 === 1
-    ? sorted[mid]!
-    : (sorted[mid - 1]! + sorted[mid]!) / 2;
+
+  return {
+    estimatedPassMs: medianPositive(walls),
+    abortedForNonConvergence: false,
+  };
 }
 
 function didNotConvergeResult(input: {
@@ -446,15 +513,19 @@ export async function estimateBulkSessionBudgets(
             scenario,
           });
           const pass = makeTimedPass(prepared, scenario, cfg.widthPx!, cfg.reLayoutWidthPx!);
+          const cellWallStart = now();
           if (scenario === "re-layout") {
             prepared.measureAll(cfg.widthPx!);
           }
-          const estimatedPassMs = await estimatePassMs(pass.measureTimed, {
+          const estimate = await estimatePassMs(pass.measureTimed, {
             warmup: cfg.warmup!,
             now,
             after: pass.afterSample,
             abortIfPassExceedsMs: BULK_NON_CONVERGENCE_MS,
+            cellWallStart,
+            cellWallLimitMs: BULK_NON_CONVERGENCE_MS,
           });
+          const estimatedPassMs = estimate.estimatedPassMs;
           const plan = planBulkSampling({
             paragraphCount,
             estimatedPassMs,
@@ -466,6 +537,15 @@ export async function estimateBulkSessionBudgets(
             maxDurationMs: plan.maxDurationMs,
             sampleMs: estimatedPassMs,
           });
+          if (estimate.abortedForNonConvergence && a.sampleMs !== null && a.sampleMs < BULK_NON_CONVERGENCE_MS) {
+            // Cell wall burned the 30 s window across multiple shorter passes.
+            a.warning =
+              (a.warning ? `${a.warning}; ` : "") +
+              `${BULK_DID_NOT_CONVERGE_MESSAGE} during estimate`;
+            a.wouldTruncate = true;
+            a.requiresAllowTruncation = true;
+            a.status = "would_truncate";
+          }
           hooks.onBudget?.(a);
           assessments.push(a);
         } catch (error) {
@@ -530,18 +610,24 @@ async function runOneBulkCell(
     const prepareMs = prepared.prepareMs;
     const pass = makeTimedPass(prepared, scenario, widthPx, reLayoutWidthPx);
 
+    // Cell wall for AXV-758: estimate/warmup + restore + timed loop (not prepare).
+    const cellWallStart = now();
+
     // Establish layout at widthPx once for re-layout before timing / estimate.
     if (scenario === "re-layout") {
       prepared.measureAll(widthPx);
     }
 
-    const estimatedPassMs = await estimatePassMs(pass.measureTimed, {
+    const estimate = await estimatePassMs(pass.measureTimed, {
       warmup: config.warmup!,
       explicit: config.sampleCostMsByKey?.[key],
       now,
       after: pass.afterSample,
       abortIfPassExceedsMs: BULK_NON_CONVERGENCE_MS,
+      cellWallStart,
+      cellWallLimitMs: BULK_NON_CONVERGENCE_MS,
     });
+    const estimatedPassMs = estimate.estimatedPassMs;
 
     const plan = planBulkSampling({
       paragraphCount,
@@ -549,7 +635,7 @@ async function runOneBulkCell(
       overrideMaxDurationMs: config.maxDurationMs,
     });
     const targetN = config.iterations ?? plan.targetN;
-    const maxDurationMs = plan.maxDurationMs;
+    const plannedMaxDurationMs = plan.maxDurationMs;
     const tierLabel = samplingTierLabel({
       targetN,
       planTier: plan.tier,
@@ -559,21 +645,16 @@ async function runOneBulkCell(
     const budget = assessCellBudget({
       key,
       requestedN: targetN,
-      maxDurationMs,
+      maxDurationMs: plannedMaxDurationMs,
       sampleMs: estimatedPassMs,
     });
     hooks.onBudget?.(budget);
 
-    if (budget.requiresAllowTruncation && config.allowTruncation === false) {
-      throw new BudgetRefusalError(
-        budget.warning ??
-          `cell budget cannot proceed for n=${targetN} inside maxDurationMs=${maxDurationMs}`,
-      );
-    }
-
-    // One pass already exceeds the 30 s stop: do not start a timed sample that
-    // would block the driver for longer than the convergence window.
-    if (estimatedPassMs !== null && estimatedPassMs >= BULK_NON_CONVERGENCE_MS) {
+    const emitNonConvergence = (input: {
+      samples?: number[];
+      truncated?: boolean;
+      budget?: CellBudgetAssessment;
+    }): BulkCellResult => {
       const result = didNotConvergeResult({
         key,
         strategy: strategyName,
@@ -581,14 +662,57 @@ async function runOneBulkCell(
         paragraphCount,
         prepareMs,
         cacheState,
-        budget,
+        budget: input.budget ?? budget,
         samplingTier: tierLabel,
+        samples: input.samples,
+        truncated: input.truncated,
       });
-      hooks.onCellState?.(key, {
-        kind: "error",
-        message: BULK_DID_NOT_CONVERGE_MESSAGE,
-      });
+      if (result.summary) {
+        hooks.onCellState?.(key, {
+          kind: "done",
+          summary: result.summary,
+          prepareMs,
+          nSamples: result.nSamples,
+          truncated: result.truncated,
+        });
+      } else {
+        hooks.onCellState?.(key, {
+          kind: "error",
+          message: BULK_DID_NOT_CONVERGE_MESSAGE,
+        });
+      }
       return result;
+    };
+
+    // AXV-758: 30 s rule records didNotConverge and continues. Other AXV-757
+    // refusals (unknown cost, short smoke budget) still throw when disallowed.
+    if (budget.requiresAllowTruncation && config.allowTruncation === false) {
+      if (isBulkNonConvergenceBudget(budget) || estimate.abortedForNonConvergence) {
+        return emitNonConvergence({});
+      }
+      throw new BudgetRefusalError(
+        budget.warning ??
+          `cell budget cannot proceed for n=${targetN} inside maxDurationMs=${plannedMaxDurationMs}`,
+      );
+    }
+
+    const cellWallElapsed = () => now() - cellWallStart;
+
+    // Estimate already used the 30 s window, or one pass cannot finish inside it.
+    if (
+      estimate.abortedForNonConvergence ||
+      (estimatedPassMs !== null && estimatedPassMs >= BULK_NON_CONVERGENCE_MS) ||
+      cellWallElapsed() >= BULK_NON_CONVERGENCE_MS
+    ) {
+      return emitNonConvergence({});
+    }
+
+    // Remaining cell wall becomes the timed-loop budget so new samples are not
+    // started after the 30 s window is already gone.
+    const remainingMs = Math.max(0, BULK_NON_CONVERGENCE_MS - cellWallElapsed());
+    const maxDurationMs = Math.min(plannedMaxDurationMs, remainingMs);
+    if (maxDurationMs <= 0) {
+      return emitNonConvergence({});
     }
 
     hooks.onCellState?.(key, { kind: "running", phase: "iter" });
@@ -620,50 +744,16 @@ async function runOneBulkCell(
       },
     );
 
-    // Hitting the 30 s ceiling without finishing target n is non-convergence,
-    // not ordinary short-budget smoke truncation.
-    const didNotConverge =
-      truncated && maxDurationMs >= BULK_NON_CONVERGENCE_MS;
-
-    if (didNotConverge && timings.length === 0) {
-      const result = didNotConvergeResult({
-        key,
-        strategy: strategyName,
-        scenario,
-        paragraphCount,
-        prepareMs,
-        cacheState,
-        budget: loopBudget ?? budget,
-        samplingTier: tierLabel,
-      });
-      hooks.onCellState?.(key, {
-        kind: "error",
-        message: BULK_DID_NOT_CONVERGE_MESSAGE,
-      });
-      return result;
-    }
+    // Cell wall includes estimate, last sample, and its afterSample. Exceeding
+    // 30 s is non-convergence even when the reduced/capped target n finished.
+    const didNotConverge = cellWallElapsed() >= BULK_NON_CONVERGENCE_MS;
 
     if (didNotConverge) {
-      const result = didNotConvergeResult({
-        key,
-        strategy: strategyName,
-        scenario,
-        paragraphCount,
-        prepareMs,
-        cacheState,
-        budget: loopBudget ?? budget,
-        samplingTier: tierLabel,
+      return emitNonConvergence({
         samples: timings,
-        truncated: true,
+        truncated: truncated || timings.length < targetN,
+        budget: loopBudget ?? budget,
       });
-      hooks.onCellState?.(key, {
-        kind: "done",
-        summary: result.summary!,
-        prepareMs,
-        nSamples: timings.length,
-        truncated: true,
-      });
-      return result;
     }
 
     const summary = summarize(timings);
@@ -735,8 +825,10 @@ async function runOneBulkCell(
 
 /**
  * Strategy-major × scenario × N bulk session. batchSize is always 1.
- * When allowTruncation === false, estimates every cell first and refuses
- * before any timed sample (same contract as Exp 01 estimateSessionBudgets).
+ * When allowTruncation === false, estimates every cell first. Hard AXV-757
+ * refusals (unknown cost, short smoke budget) still abort the session before
+ * timing. AXV-758 30 s non-convergence refusals do not abort: those cells
+ * record didNotConverge during the timed pass and other cells continue.
  */
 export async function runBulkSession(
   config: BulkSessionConfig,
@@ -749,12 +841,14 @@ export async function runBulkSession(
   const needsPreflight = cfg.allowTruncation === false || cfg.upfrontBudget === true;
   if (needsPreflight) {
     const assessments = await estimateBulkSessionBudgets(cfg, hooks, deps);
-    if (budgetRequiresAllowTruncation(assessments) && cfg.allowTruncation === false) {
-      const detail = assessments
-        .filter((a) => a.requiresAllowTruncation)
-        .map((a) => a.warning ?? a.key ?? "cell")
-        .join("; ");
-      throw new Error(`budget preflight refused before timing: ${detail}`);
+    if (cfg.allowTruncation === false) {
+      const hard = assessments.filter(
+        (a) => a.requiresAllowTruncation && !isBulkNonConvergenceBudget(a),
+      );
+      if (hard.length > 0) {
+        const detail = hard.map((a) => a.warning ?? a.key ?? "cell").join("; ");
+        throw new Error(`budget preflight refused before timing: ${detail}`);
+      }
     }
     // Carry verified sample costs into the timed pass so cells do not re-guess.
     const fromEstimate: Record<string, number> = { ...(cfg.sampleCostMsByKey ?? {}) };

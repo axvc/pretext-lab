@@ -12,6 +12,7 @@ import {
   bulkCellKey,
   cellDrift,
   estimateBulkSessionBudgets,
+  isBulkNonConvergenceBudget,
   runBulkSession,
   samplingTierLabel,
   type BulkCellResult,
@@ -263,6 +264,187 @@ describe("runBulkSession", () => {
     expect(cell.didNotConverge).toBe(false);
     expect(cell.nSamples).toBeGreaterThan(0);
     expect(cell.nSamples).toBeLessThan(100);
+  });
+
+  it("aborts estimate warmup when the cell wall (incl. restore) reaches 30 s", async () => {
+    let clock = 0;
+    let measureCalls = 0;
+    const strategies = {
+      ...fakeMap,
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => {
+            measureCalls += 1;
+            // 20 s measure; re-layout restore is another 20 s via afterSample.
+            clock += 20_000;
+            return texts.map(() => 1);
+          },
+        }),
+      },
+    };
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [5],
+        scenarios: ["re-layout"],
+        strategies: ["canvas"],
+        warmup: 5,
+        iterations: 10,
+        // No sampleCostMsByKey: force real estimate with default-like warmup depth.
+      },
+      {},
+      { ...deps, strategies, now: () => clock },
+    );
+    const cell = results[0]!;
+    expect(cell.didNotConverge).toBe(true);
+    expect(cell.nSamples).toBe(0);
+    // establish (1) + first estimate pass measure+restore (2) = 3; must not burn all 5 warmups.
+    expect(measureCalls).toBeLessThan(5 + 1 + 1);
+    expect(clock).toBeGreaterThanOrEqual(30_000);
+  });
+
+  it("capped tier that finishes inside 30 s is not didNotConverge", async () => {
+    let clock = 0;
+    const strategies = {
+      ...fakeMap,
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => {
+            clock += 8_000;
+            return texts.map(() => 1);
+          },
+        }),
+      },
+    };
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [100],
+        scenarios: ["first-render"],
+        strategies: ["canvas"],
+        warmup: 0,
+        // iterations omitted: plan caps to floor(30000/8000)=3
+        sampleCostMsByKey: { "canvas-first-render-n100": 8_000 },
+      },
+      {},
+      { ...deps, strategies, now: () => clock },
+    );
+    const cell = results[0]!;
+    expect(cell.error).toBeNull();
+    expect(cell.didNotConverge).toBe(false);
+    expect(cell.truncated).toBe(false);
+    expect(cell.nSamples).toBe(3);
+    expect(cell.samplingTier).toBe("capped");
+    expect(clock).toBeLessThan(30_000);
+  });
+
+  it("records didNotConverge when the last sample finishes after 30 s", async () => {
+    let clock = 0;
+    const strategies = {
+      ...fakeMap,
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => {
+            clock += 20_000;
+            return texts.map(() => 1);
+          },
+        }),
+      },
+    };
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [10],
+        scenarios: ["first-render"],
+        strategies: ["canvas"],
+        warmup: 0,
+        iterations: 2,
+        sampleCostMsByKey: { "canvas-first-render-n10": 20_000 },
+      },
+      {},
+      { ...deps, strategies, now: () => clock },
+    );
+    const cell = results[0]!;
+    // Both target samples ran; the second ended at 40 s wall.
+    expect(cell.nSamples).toBe(2);
+    expect(cell.truncated).toBe(false);
+    expect(cell.didNotConverge).toBe(true);
+    expect(clock).toBeGreaterThanOrEqual(30_000);
+  });
+
+  it("allowTruncation false records DidNotConverge for the 30 s rule and continues", async () => {
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [10],
+        scenarios: ["first-render"],
+        strategies: ["canvas", "pretext"],
+        warmup: 0,
+        iterations: 10,
+        allowTruncation: false,
+        sampleCostMsByKey: {
+          "canvas-first-render-n10": 33_799,
+          "pretext-first-render-n10": 1,
+        },
+      },
+      {},
+      deps,
+    );
+    expect(results).toHaveLength(2);
+    const slow = results.find((r) => r.strategy === "canvas")!;
+    const fast = results.find((r) => r.strategy === "pretext")!;
+    expect(slow.didNotConverge).toBe(true);
+    expect(slow.error?.name).toBe(BULK_DID_NOT_CONVERGE_ERROR);
+    expect(fast.didNotConverge).toBe(false);
+    expect(fast.error).toBeNull();
+    expect(fast.nSamples).toBe(10);
+  });
+
+  it("isBulkNonConvergenceBudget separates 30 s rule from short-budget refuse", () => {
+    expect(
+      isBulkNonConvergenceBudget({
+        requestedN: 500,
+        maxDurationMs: 30_000,
+        sampleMs: 40_000,
+        fitN: 0,
+        expectedTimedMs: 20_000_000,
+        status: "would_truncate",
+        wouldTruncate: true,
+        unknown: false,
+        requiresAllowTruncation: true,
+        warning: "x",
+      }),
+    ).toBe(true);
+    expect(
+      isBulkNonConvergenceBudget({
+        requestedN: 500,
+        maxDurationMs: 1,
+        sampleMs: 50,
+        fitN: 0,
+        expectedTimedMs: 25_000,
+        status: "would_truncate",
+        wouldTruncate: true,
+        unknown: false,
+        requiresAllowTruncation: true,
+        warning: "x",
+      }),
+    ).toBe(false);
+    expect(
+      isBulkNonConvergenceBudget({
+        requestedN: 500,
+        maxDurationMs: 30_000,
+        sampleMs: null,
+        fitN: null,
+        expectedTimedMs: null,
+        status: "unknown",
+        wouldTruncate: false,
+        unknown: true,
+        requiresAllowTruncation: true,
+        warning: "x",
+      }),
+    ).toBe(false);
   });
 
   it("re-layout timed ops are exactly one 600→480 change (restore outside timer)", async () => {

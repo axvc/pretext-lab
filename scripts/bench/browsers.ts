@@ -12,7 +12,16 @@ import { promisify } from "node:util";
 import { remote } from "webdriverio";
 import { BROWSER_APP_PATHS } from "./browser-paths";
 import { sleep } from "./deadline";
+import { realExec } from "./exec";
 import { createProfileDir } from "./firefox-profile";
+import {
+  findPidsWithPgrep,
+  firefoxPgrepArgs,
+  firefoxProfileTmpPrefix,
+  quitLeftoverSafari,
+  safariAutomationPgrepArgs,
+  terminatePids,
+} from "./teardown";
 import type { BrowserName } from "./types";
 
 export type { BrowserName };
@@ -297,61 +306,46 @@ async function launchFirefox(
       }
       await killProcessTree(driver);
       await terminateFirefoxWithProfile(profileDir);
-      const prefix = path.join(os.tmpdir(), "pretext-bench-ff-");
-      if (profileDir.startsWith(prefix)) {
-        try {
-          await rm(profileDir, { recursive: true, force: true });
-        } catch {
-          /* ignore */
-        }
-      }
     },
   };
 }
 
-async function terminateFirefoxWithProfile(profileDir: string): Promise<void> {
-  let pids: number[] = [];
-  try {
-    // Match only Firefox processes whose command line contains our profile dir.
-    const { stdout } = await execFileAsync("pgrep", ["-f", `-profile ${profileDir}`], {
-      encoding: "utf8",
-    });
-    pids = String(stdout)
-      .split("\n")
-      .map((s) => Number(s.trim()))
-      .filter((n) => Number.isFinite(n) && n > 0);
-  } catch {
-    pids = [];
-  }
+/** Exported for unit tests — builds the pgrep argv used to find our Firefox. */
+export { firefoxPgrepArgs };
 
-  for (const pid of pids) {
-    try {
-      process.kill(pid, "SIGTERM");
-    } catch {
-      /* gone */
-    }
+export async function terminateFirefoxWithProfile(
+  profileDir: string,
+  deps: {
+    exec?: typeof realExec;
+    warn?: (message: string) => void;
+    removeDir?: (dir: string) => Promise<void>;
+    dirExists?: (dir: string) => boolean;
+  } = {},
+): Promise<void> {
+  const exec = deps.exec ?? realExec;
+  const warn = deps.warn ?? ((message: string) => console.warn(`warn: ${message}`));
+  const removeDir =
+    deps.removeDir ?? ((dir: string) => rm(dir, { recursive: true, force: true }));
+  const dirExists = deps.dirExists ?? existsSync;
+
+  const found = await findPidsWithPgrep(exec, firefoxPgrepArgs(profileDir));
+  if (found.warning) warn(found.warning);
+  await terminatePids(found.pids);
+
+  const prefix = firefoxProfileTmpPrefix();
+  if (!profileDir.startsWith(prefix)) {
+    warn(`refusing to delete profile outside ${prefix}: ${profileDir}`);
+    return;
   }
-  const deadline = Date.now() + 10_000;
-  while (Date.now() < deadline && pids.length > 0) {
-    const alive: number[] = [];
-    for (const pid of pids) {
-      try {
-        process.kill(pid, 0);
-        alive.push(pid);
-      } catch {
-        /* gone */
-      }
-    }
-    if (alive.length === 0) return;
-    pids = alive;
-    await sleep(200);
+  try {
+    await removeDir(profileDir);
+  } catch (error) {
+    warn(
+      `failed to remove Firefox profile ${profileDir}: ${error instanceof Error ? error.message : String(error)}`,
+    );
   }
-  for (const pid of pids) {
-    try {
-      process.kill(pid, "SIGKILL");
-    } catch {
-      /* gone */
-    }
+  if (dirExists(profileDir)) {
+    warn(`Firefox profile dir still present after teardown: ${profileDir}`);
   }
 }
 
@@ -395,12 +389,19 @@ async function launchSafari(
     async close() {
       if (closed) return;
       closed = true;
-      await safeClose(browser, driver);
+      await safeClose(browser, driver, async () => {
+        await quitLeftoverSafari({
+          exec: realExec,
+          findAutomationPids: () => findPidsWithPgrep(realExec, safariAutomationPgrepArgs()),
+          terminate: (pids) => terminatePids(pids),
+          warn: (message) => console.warn(`warn: ${message}`),
+        });
+      });
     },
   };
 }
 
-async function safeClose(
+export async function safeClose(
   browser: WebdriverIO.Browser,
   driver: ChildProcess | undefined,
   after?: () => Promise<void>,

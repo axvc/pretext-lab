@@ -19,7 +19,7 @@ pnpm bench:build
 pnpm bench:drivers
 pnpm bench:preflight -- --kind benchmark --browsers chrome,firefox,safari
 pnpm bench:run -- --experiment 01-single-measurement --browsers safari,chrome,firefox \
-  --repeats 5 --campaign <campaign-id> --kind benchmark --seed <n>
+  --repeats 5 --lengths 1000,5000 --campaign <campaign-id> --kind benchmark --seed <n>
 # inspect results/local/<runId>.json
 pnpm results:check results/local/<runId>.json
 pnpm results:add results/local/<runId>.json   # only after human acceptance
@@ -28,6 +28,8 @@ pnpm results:log
 ```
 
 `pnpm bench:preview` serves `dist-bench` on `127.0.0.1:4321` with `--strictPort` (a busy port fails fast instead of falling through). The runner starts preview itself, pipes stderr, aborts if the process exits, and checks that the served `/bench-build.json` matches the local `dist-bench` marker before any browser launches. Preflight also refuses when port 4321 is already in use. You usually do not need to start preview by hand; if a stale server is left over, stop it (`astro preview stop` or free the port) before `bench:run`.
+
+For smoke campaigns prefer `--lengths 1000,5000` (not `10,100`): Firefox and Safari have 1 ms timer resolution, so tiny lengths often yield p50 = 0. After the campaign the runner reports leftover browsers, drivers, or `pretext-bench-ff-*` profile dirs if teardown missed anything.
 
 ## Idle windows
 

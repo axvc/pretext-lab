@@ -35,6 +35,11 @@ import {
   verifyServedBuildMarker,
 } from "./preview";
 import { runPreflight } from "./preflight";
+import {
+  checkCampaignCleanup,
+  defaultLeftoverProbe,
+  formatCleanupLeftovers,
+} from "./teardown";
 import type { BrowserName } from "./types";
 
 const require = createRequire(import.meta.url);
@@ -684,6 +689,18 @@ async function main(): Promise<void> {
         ].join("\t"),
       );
     }
+
+    const cleanup = await checkCampaignCleanup(defaultLeftoverProbe(realExec));
+    if (!cleanup.ok) {
+      console.warn("warn: post-campaign leftovers detected:");
+      for (const line of formatCleanupLeftovers(cleanup)) {
+        console.warn(`warn: ${line}`);
+      }
+      exitCode = exitCode === 0 ? 1 : exitCode;
+    } else {
+      console.log("cleanup: no leftover browsers, drivers, or pretext-bench-ff-* dirs");
+    }
+
     console.log("Next: pnpm results:check <file>, then results:add.");
   } finally {
     await shutdown();

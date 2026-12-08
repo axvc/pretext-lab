@@ -170,4 +170,21 @@ describe("parseBulkAutoParams", () => {
       label: "bulk",
     });
   });
+
+  it("parses identical and cacheState", () => {
+    expect(
+      parseBulkAutoParams("?auto=1&mode=bulk&n=10&identical=1&cacheState=warm"),
+    ).toEqual({
+      paragraphCounts: [10],
+      identical: true,
+      cacheState: "warm",
+    });
+    expect(
+      parseBulkAutoParams("?auto=1&mode=bulk&identical=0&cacheState=cold"),
+    ).toEqual({
+      identical: false,
+      cacheState: "cold",
+    });
+    expect(parseBulkAutoParams("?auto=1&mode=bulk&cacheState=bogus")).toEqual({});
+  });
 });

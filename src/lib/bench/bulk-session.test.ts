@@ -79,6 +79,8 @@ describe("runBulkSession", () => {
       expect(r.nSamples).toBe(8);
       expect(r.summary?.n).toBe(8);
       expect(r.prepareMs).toBe(2);
+      expect(r.layoutMs).toBe(r.summary!.p50);
+      expect(r.cacheState).toBe("cold");
       expect(r.perParagraphMs).toBeCloseTo(r.summary!.p50 / 10, 5);
       expect(r.totalTimedMs).toBeGreaterThan(0);
       expect(r.drift).toBeGreaterThanOrEqual(0);
@@ -322,6 +324,44 @@ describe("estimateBulkSessionBudgets", () => {
   });
 });
 
+describe("identical and cacheState", () => {
+  it("records warm cacheState on cells and config", async () => {
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [2],
+        scenarios: ["first-render"],
+        strategies: ["canvas"],
+        warmup: 1,
+        iterations: 2,
+        maxDurationMs: 30_000,
+        cacheState: "warm",
+        identical: true,
+      },
+      {},
+      deps,
+    );
+    expect(results[0]!.cacheState).toBe("warm");
+    const record = buildBulkPageRunRecord({
+      experiment: "02-bulk-harness",
+      startedAt: new Date("2026-12-08T00:00:00Z"),
+      finishedAt: new Date("2026-12-08T00:01:00Z"),
+      env,
+      config: {
+        paragraphCounts: [2],
+        scenarios: ["first-render"],
+        strategies: ["canvas"],
+        identical: true,
+        cacheState: "warm",
+      },
+      cells: results,
+    });
+    expect(record.config.identical).toBe(true);
+    expect(record.config.cacheState).toBe("warm");
+    expect(record.fixtures[0]!.params.identical).toBe(true);
+    expect(record.cells[0]!.cacheState).toBe("warm");
+  });
+});
+
 describe("buildBulkPageRunRecord", () => {
   it("validates and keeps Exp 01 records valid", () => {
     const cells: BulkCellResult[] = [
@@ -332,6 +372,7 @@ describe("buildBulkPageRunRecord", () => {
         paragraphCount: 10,
         prepareMs: 1,
         setupMs: 1,
+        layoutMs: 2,
         batchSize: 1,
         samples: [1, 2, 3],
         nSamples: 3,
@@ -356,6 +397,7 @@ describe("buildBulkPageRunRecord", () => {
           max: 3,
           n: 3,
         }),
+        cacheState: "cold",
         error: null,
       },
     ];
@@ -372,14 +414,21 @@ describe("buildBulkPageRunRecord", () => {
         warmup: 5,
         iterations: 3,
         maxDurationMs: 30_000,
+        identical: true,
+        cacheState: "warm",
       },
       cells,
     });
 
     expect(record.config.batchSize).toBe(1);
     expect(record.config.mode).toBe("bulk");
+    expect(record.config.identical).toBe(true);
+    expect(record.config.cacheState).toBe("warm");
+    expect(record.fixtures[0]?.params.identical).toBe(true);
+    expect(record.fixtures[0]?.id).toContain("identical");
     expect(record.cells[0]?.nSamples).toBe(3);
     expect(record.cells[0]?.prepareMs).toBe(1);
+    expect(record.cells[0]?.layoutMs).toBe(2);
     expect(record.cells[0]?.perParagraphMs).toBe(0.2);
     expect(parsePageRunRecord(record).ok).toBe(true);
     expect(parsePageRunRecord(pageRecord()).ok).toBe(true);

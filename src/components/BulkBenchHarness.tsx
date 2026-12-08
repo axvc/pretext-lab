@@ -8,6 +8,7 @@ import {
 import {
   buildBulkPageRunRecord,
   estimateBulkSessionBudgets,
+  probeBulkHeights,
   runBulkSession,
   BULK_SCENARIOS,
   BULK_STRATEGY_NAMES,
@@ -45,6 +46,8 @@ function toBulkConfig(opts: BulkRunOpts): BulkSessionConfig {
     font: opts.font,
     seed: opts.seed,
     vocabularySize: opts.vocabularySize,
+    identical: opts.identical,
+    cacheState: opts.cacheState,
     // Smoke keeps truncating by default; Mac benchmark campaigns pass false.
     allowTruncation: opts.allowTruncation ?? true,
     sampleCostMsByKey: opts.sampleCostMsByKey,
@@ -87,6 +90,7 @@ export function BulkBenchHarness() {
       },
       estimateBulkBudgets: async (opts = {}) => estimateBulkSessionBudgets(toBulkConfig(opts)),
       probeTextWidths: (sample) => probeDomCanvasParity(sample),
+      probeBulkHeights: (opts) => probeBulkHeights(opts),
       runBulk: async (opts, signals) => {
         setStatus("running");
         setLastError(null);

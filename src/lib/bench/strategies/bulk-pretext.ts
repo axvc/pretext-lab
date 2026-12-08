@@ -3,8 +3,13 @@ import { BENCH_FONT, BENCH_LINE_HEIGHT_PX } from "../font";
 import type { BulkStrategy } from "./bulk-types";
 
 /**
- * PLACEHOLDER for AXV-525 (Pretext bulk strategy).
- * Uses the library prepare / layout API the same way Exp 01 does, once per paragraph.
+ * Pretext bulk strategy (AXV-525).
+ *
+ * `prepare()` once per paragraph; handles kept in an array and reused for
+ * re-layout (never recreated during measureAll). Timed samples are layout only;
+ * prepareMs stays separate. prepareMs and layout timings are never summed in
+ * data. Cache cold/warm is applied by the session via clearCache() before
+ * prepareForTexts, not inside this strategy.
  */
 export const bulkPretextStrategy: BulkStrategy = {
   name: "pretext",
@@ -28,6 +33,9 @@ export const bulkPretextStrategy: BulkStrategy = {
       prepareMs,
       measureAll: (widthPx: number) =>
         handles.map((handle) => layout(handle, widthPx, BENCH_LINE_HEIGHT_PX).height),
+      teardown: () => {
+        handles.length = 0;
+      },
     };
   },
 };

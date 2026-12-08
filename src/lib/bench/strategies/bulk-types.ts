@@ -25,15 +25,36 @@ export type BulkPreparedMeasurer = {
   teardown?: () => void;
 };
 
+export type BulkScenario = "first-render" | "re-layout";
+
+export const BULK_SCENARIOS: readonly BulkScenario[] = ["first-render", "re-layout"] as const;
+
+/**
+ * Options for prepareForTexts. Extends the single-text PrepareOpts with the
+ * bulk scenario so DOM strategies can attach differently for first-render
+ * (attach / read / detach each sample) versus re-layout (attach once, then
+ * width-change + read while attached).
+ *
+ * Keep this contract small: font + scenario only. Cache cold/warm is owned by
+ * the session (clearCache before prepare), not by individual strategies.
+ */
+export type BulkPrepareOpts = PrepareOpts & {
+  scenario?: BulkScenario;
+};
+
 /**
  * Bulk strategy contract. Not a parameter on the single-text Strategy:
  * prepareForTexts takes N paragraphs at once.
  */
 export type BulkStrategy = {
   name: BulkStrategyName;
-  prepareForTexts: (texts: string[], opts?: PrepareOpts) => Promise<BulkPreparedMeasurer>;
+  prepareForTexts: (
+    texts: string[],
+    opts?: BulkPrepareOpts,
+  ) => Promise<BulkPreparedMeasurer>;
 };
 
-export type BulkScenario = "first-render" | "re-layout";
+/** Cache mode for canvas / pretext bulk cells. Default cold. */
+export type BulkCacheState = "cold" | "warm";
 
-export const BULK_SCENARIOS: readonly BulkScenario[] = ["first-render", "re-layout"] as const;
+export const BULK_CACHE_STATES: readonly BulkCacheState[] = ["cold", "warm"] as const;

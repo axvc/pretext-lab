@@ -1,15 +1,17 @@
 import { BENCH_FONT, BENCH_LINE_HEIGHT_PX } from "../font";
 import type { Strategy } from "./types";
 
-export function wrapWords(
-  text: string,
+/**
+ * Greedy word wrap over a pre-split word list.
+ * Used by Exp 02 canvas bulk so paragraphs are not re-split every sample.
+ * Semantics match wrapWords for the same word sequence.
+ */
+export function wrapWordList(
+  words: string[],
   maxWidthPx: number,
   measureWord: (s: string) => number,
   spaceWidthPx: number,
 ): number {
-  if (text === "") return 0;
-
-  const words = text.split(/\s+/).filter((w) => w.length > 0);
   if (words.length === 0) return 0;
 
   let lines = 1;
@@ -34,6 +36,18 @@ export function wrapWords(
   }
 
   return lines;
+}
+
+/** Greedy word wrap for Exp 01 canvas. Splits `text` on whitespace each call. */
+export function wrapWords(
+  text: string,
+  maxWidthPx: number,
+  measureWord: (s: string) => number,
+  spaceWidthPx: number,
+): number {
+  if (text === "") return 0;
+  const words = text.split(/\s+/).filter((w) => w.length > 0);
+  return wrapWordList(words, maxWidthPx, measureWord, spaceWidthPx);
 }
 
 export const canvasStrategy: Strategy = {

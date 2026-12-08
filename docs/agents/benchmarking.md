@@ -111,24 +111,43 @@ Percentile policy lives in `src/lib/results/policy.ts`: p95 only at n≥100, p99
 The single-text Strategy (`prepareForText` → `measure`) stays as it is for Exp 01. Bulk uses a separate interface:
 
 ```ts
-prepareForTexts(texts: string[]) → { prepareMs, measureAll(widthPx): number[] }
+prepareForTexts(texts, { font?, scenario? }) → { prepareMs, measureAll(widthPx): number[] }
 ```
 
-Four series: `dom-batched`, `dom-thrashed`, `canvas`, `pretext`. Current implementations under `src/lib/bench/strategies/bulk-*.ts` are placeholders for AXV-523 / AXV-524 / AXV-525.
+`scenario` is required for DOM series so first-render and re-layout attach differently. Cache cold/warm is owned by the session, not by the strategy opts.
+
+Four series: `dom-batched`, `dom-thrashed`, `canvas`, `pretext`.
+
+### What each series does
+
+| Series | first-render sample | re-layout sample |
+| --- | --- | --- |
+| `dom-batched` | Append one container holding all N nodes, read every `offsetHeight`, remove. Child widths are `100%` (set once in prepare). One container width write per sample. | Untimed establish attaches at 600px and leaves it attached. Timed sample writes container width 600→480 once, then reads all heights. `afterSample` restores 480→600 while attached. |
+| `dom-thrashed` | Per paragraph: set width, append, read `offsetHeight`, remove (N forced synchronous layouts). | Establish attaches all N and leaves them attached. Timed sample: per paragraph, write width to 480 then read height. Restore in `afterSample`. |
+| `canvas` | One `CanvasRenderingContext2D` and one shared word-width `Map` for the cell. Prepare measures each distinct word once across all N paragraphs. `measureAll` greedy-wraps with `wrapWordList` (same semantics as Exp 01 `wrapWords`). | Same wrap pass at 480 using the already-filled cache. |
+| `pretext` | `prepare()` per paragraph into a handle array (timed as `prepareMs` only). `measureAll` calls `layout(handle, width, lineHeight)` per handle. | Same handles; only `layout` at 480. Handles are never recreated during measure. |
 
 ### Parameters
 
 | Parameter | Meaning |
 | --- | --- |
-| `N` (`paragraphCounts`) | Distinct warm paragraphs from `bulkFixture` (deterministic by seed; vocabulary pinned to max N by default) |
+| `N` (`paragraphCounts`) | Paragraphs from `bulkFixture` (deterministic by seed; vocabulary pinned to max N by default) |
 | `scenario` | `first-render` or `re-layout` (see below) |
 | `strategy` | One of the four series |
 | `width` / `reLayoutWidthPx` | Defaults 600 / 480 |
+| `identical` | Default `false` (distinct paragraphs). `true` is the control: N copies of one paragraph. Recorded in fixture ids and params. |
+| `cacheState` | `cold` (default) or `warm`. See cache lifetime below. |
 
 ### Scenarios
 
-- **first-render.** `prepareForTexts` runs once per cell, outside the timed loop, and is recorded in `prepareMs`. Each timed sample is `measureAll(600)` on that prepared (warm) state. The AXV-526 phrase "prepare and measure" maps to `prepareMs` plus the timed measure. Amortized cost per paragraph is computed later as `(prepareMs + p50) / N`.
-- **re-layout.** State starts at 600px. Each timed sample is only `measureAll(480)` (one 600→480 change and the height reads). Restoring width to 600 happens outside the sample timer via `afterSample`, so the 480→600 reset is not charged to the sample.
+- **first-render.** `prepareForTexts` runs once per cell, outside the timed loop, and is recorded in `prepareMs`. Each timed sample is `measureAll(600)` on that prepared state. The AXV-526 phrase "prepare and measure" maps to `prepareMs` plus the timed measure. Amortized cost per paragraph is computed later as `(prepareMs + p50) / N`.
+- **re-layout.** State is established at 600px once (untimed `measureAll(600)`). Each timed sample is only `measureAll(480)`. Restoring width to 600 happens outside the sample timer via `afterSample`, so the 480→600 reset is not charged to the sample.
+
+### Cache lifetime and `cacheState`
+
+- **canvas:** the word-width `Map` lives for the whole cell and starts empty on every `prepareForTexts` (no module-level cache). Distinct vs identical fixtures change how much the shared map hits across paragraphs.
+- **pretext:** the library keeps a global metric cache. `cacheState: "cold"` calls `clearCache()` immediately before `prepareForTexts` for the pretext series. `warm` leaves the cache as it is.
+- Applied **per cell**, before that cell's prepare, including the budget preflight estimate path. Because a cold preflight prepare would warm the cache, cold clears **again** right before the timed cell's prepare so the estimate and the timed run see the same cold start.
 
 ### Sampling
 
@@ -139,8 +158,10 @@ Four series: `dom-batched`, `dom-thrashed`, `canvas`, `pretext`. Current impleme
 
 ### Per-cell output
 
-Each cell reports `n` (`nSamples` / `summary.n`), `prepareMs`, `totalTimedMs`, `perParagraphMs` (`p50 / N`), and **within-cell drift** `(max - min) / p50`. That drift is not Exp 01 canary drift and not the cross-run coefficient of variation used for the ±15% acceptance check in AXV-526.
+Each cell reports `n` (`nSamples` / `summary.n`), `prepareMs`, `layoutMs` (alias of timed `summary.p50` only), `totalTimedMs`, `perParagraphMs` (`p50 / N`), `cacheState`, and within-cell drift `(max - min) / p50`. That drift is not Exp 01 canary drift and not the cross-run coefficient of variation used for the ±15% acceptance check in AXV-526.
+
+`prepareMs` and layout timings are never summed in the record. Amortized `(prepareMs + p50) / N` is a later analysis step, not a stored field.
 
 ### Automation
 
-Internal page: `/bench/bulk`. Drive with `window.__bench.runBulk({ paragraphCounts, scenarios, strategies, ... })` or `?auto=1&mode=bulk&n=10&scenarios=first-render,re-layout&...`. Budget preflight: `estimateBudgets` / `estimateBulkBudgets` (bulk cell keys). Exp 01 `window.__bench.run` is unchanged.
+Internal page: `/bench/bulk`. Drive with `window.__bench.runBulk({ paragraphCounts, scenarios, strategies, identical, cacheState, ... })` or `?auto=1&mode=bulk&n=10&scenarios=first-render,re-layout&identical=1&cacheState=warm&...`. Budget preflight: `estimateBudgets` / `estimateBulkBudgets` (bulk cell keys). Exp 01 `window.__bench.run` is unchanged.

@@ -7,10 +7,12 @@ import {
 } from "@/lib/bench/automation";
 import {
   buildBulkPageRunRecord,
+  estimateBulkSessionBudgets,
   runBulkSession,
   BULK_SCENARIOS,
   BULK_STRATEGY_NAMES,
   type BulkPageRunRecord,
+  type BulkSessionConfig,
 } from "@/lib/bench/bulk-session";
 import { collectPageEnv } from "@/lib/bench/env";
 import { probeDomCanvasParity } from "@/lib/bench/font";
@@ -20,19 +22,39 @@ import type { BulkScenario, BulkStrategyName } from "@/lib/bench/strategies/bulk
 const EXPERIMENT = "02-bulk-harness";
 
 const defaultOpts: Required<
-  Pick<BulkRunOpts, "paragraphCounts" | "scenarios" | "strategies" | "warmup" | "iterations" | "maxDurationMs">
+  Pick<BulkRunOpts, "paragraphCounts" | "scenarios" | "strategies" | "warmup">
 > = {
   paragraphCounts: [10],
   scenarios: [...BULK_SCENARIOS],
   strategies: [...BULK_STRATEGY_NAMES],
   warmup: 5,
-  iterations: 20,
-  maxDurationMs: 30_000,
 };
+
+function toBulkConfig(opts: BulkRunOpts): BulkSessionConfig {
+  return {
+    paragraphCounts: opts.paragraphCounts ?? defaultOpts.paragraphCounts,
+    scenarios: (opts.scenarios ?? defaultOpts.scenarios) as BulkScenario[],
+    strategies: (opts.strategies ?? defaultOpts.strategies) as BulkStrategyName[],
+    widthPx: opts.widthPx,
+    reLayoutWidthPx: opts.reLayoutWidthPx,
+    warmup: opts.warmup ?? defaultOpts.warmup,
+    // Leave undefined unless the caller sets them so planBulkSampling decides.
+    iterations: opts.iterations,
+    maxDurationMs: opts.maxDurationMs,
+    cooldownMs: opts.cooldownMs,
+    font: opts.font,
+    seed: opts.seed,
+    vocabularySize: opts.vocabularySize,
+    // Smoke keeps truncating by default; Mac benchmark campaigns pass false.
+    allowTruncation: opts.allowTruncation ?? true,
+    sampleCostMsByKey: opts.sampleCostMsByKey,
+    upfrontBudget: opts.upfrontBudget,
+  };
+}
 
 /**
  * Minimal bench-only entry for the bulk harness (AXV-522).
- * Not a public Exp 02 article — exposes window.__bench.runBulk for Mac / e2e.
+ * Not a public Exp 02 article: exposes window.__bench.runBulk for Mac / e2e.
  */
 export function BulkBenchHarness() {
   const apiRef = useRef<BenchApi | null>(null);
@@ -48,27 +70,27 @@ export function BulkBenchHarness() {
       run: async () => {
         throw new Error("bench: use runBulk on the bulk harness page");
       },
-      estimateBudgets: async () => [],
+      estimateBudgets: async (opts = {}) => {
+        // Map overlapping RunOpts fields onto bulk defaults for the Mac runner.
+        return estimateBulkSessionBudgets(
+          toBulkConfig({
+            warmup: opts.warmup,
+            iterations: opts.iterations,
+            maxDurationMs: opts.maxDurationMs,
+            cooldownMs: opts.cooldownMs,
+            font: opts.font,
+            allowTruncation: opts.allowTruncation,
+            sampleCostMsByKey: opts.sampleCostMsByKey,
+            upfrontBudget: opts.upfrontBudget,
+          }),
+        );
+      },
+      estimateBulkBudgets: async (opts = {}) => estimateBulkSessionBudgets(toBulkConfig(opts)),
       probeTextWidths: (sample) => probeDomCanvasParity(sample),
       runBulk: async (opts, signals) => {
         setStatus("running");
         setLastError(null);
-        const config = {
-          paragraphCounts: opts.paragraphCounts ?? defaultOpts.paragraphCounts,
-          scenarios: (opts.scenarios ?? defaultOpts.scenarios) as BulkScenario[],
-          strategies: (opts.strategies ?? defaultOpts.strategies) as BulkStrategyName[],
-          widthPx: opts.widthPx,
-          reLayoutWidthPx: opts.reLayoutWidthPx,
-          warmup: opts.warmup ?? defaultOpts.warmup,
-          iterations: opts.iterations ?? defaultOpts.iterations,
-          maxDurationMs: opts.maxDurationMs ?? defaultOpts.maxDurationMs,
-          cooldownMs: opts.cooldownMs,
-          font: opts.font,
-          seed: opts.seed,
-          allowTruncation: opts.allowTruncation ?? true,
-          sampleCostMsByKey: opts.sampleCostMsByKey,
-          upfrontBudget: opts.upfrontBudget,
-        };
+        const config = toBulkConfig(opts);
         const total =
           config.paragraphCounts.length * config.scenarios.length * config.strategies.length;
         let done = 0;

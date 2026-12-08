@@ -132,6 +132,7 @@ describe("runBulk on installBenchApi", () => {
         experiment: "02-bulk-harness",
         run: async () => fakeRecord,
         estimateBudgets: async () => [],
+        estimateBulkBudgets: async () => [{ key: "canvas-first-render-n10" } as never],
         probeTextWidths: async () => ({ dom: 1, canvas: 1, serif: 1, sans: 1, delta: 0 }),
         runBulk: async (opts) => {
           seen.push(opts);
@@ -144,6 +145,8 @@ describe("runBulk on installBenchApi", () => {
     expect(record).toBe(bulkRecord);
     expect(seen).toEqual([{ paragraphCounts: [10], scenarios: ["first-render"] }]);
     expect(api.status).toBe("done");
+    const budgets = await api.estimateBulkBudgets({ paragraphCounts: [10] });
+    expect(budgets[0]?.key).toBe("canvas-first-render-n10");
   });
 });
 

@@ -26,7 +26,7 @@ export type BulkPreparedMeasurer = {
 };
 
 /**
- * Bulk strategy contract. Not a parameter on the single-text Strategy —
+ * Bulk strategy contract. Not a parameter on the single-text Strategy:
  * prepareForTexts takes N paragraphs at once.
  */
 export type BulkStrategy = {

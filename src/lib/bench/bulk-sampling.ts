@@ -4,7 +4,7 @@ import { PERCENTILE_POLICY } from "../results/policy";
  * Bulk sampling policy (AXV-522 / AXV-526).
  *
  * One timed sample is one pass over N paragraphs (batchSize: 1). Depth is a
- * function of estimated pass cost and the cell budget — not of N alone:
+ * function of estimated pass cost and the cell budget, not of N alone:
  *
  * - deep (≥500): earns p50 / p95 / p99
  * - shallow (≥100): earns p50 / p95

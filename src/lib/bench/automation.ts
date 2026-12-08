@@ -44,13 +44,16 @@ export type BulkRunOpts = {
   widthPx?: number;
   reLayoutWidthPx?: number;
   warmup?: number;
-  /** Override tier-chosen iterations. */
+  /** Override tier-chosen iterations. Omit to let planBulkSampling decide. */
   iterations?: number;
+  /** Override duration budget. Omit to let resolveBulkDurationBudget decide. */
   maxDurationMs?: number;
   cooldownMs?: number;
   font?: string;
   label?: string;
   seed?: number;
+  /** Pin vocabulary across an N-sweep. Default: sized for max N in the run. */
+  vocabularySize?: number;
   allowTruncation?: boolean;
   sampleCostMsByKey?: Record<string, number>;
   upfrontBudget?: boolean;
@@ -84,8 +87,13 @@ export type BenchApi = {
   /**
    * Estimate every planned cell's sample cost without timed samples.
    * Used by the Mac runner so Node can log budget warnings before any timing.
+   * On `/bench/bulk` this runs the bulk estimator (bulk cell keys).
    */
   estimateBudgets(opts?: RunOpts): Promise<CellBudgetAssessment[]>;
+  /**
+   * Bulk budget estimate with BulkRunOpts. Throws if this page did not install a bulk adapter.
+   */
+  estimateBulkBudgets(opts?: BulkRunOpts): Promise<CellBudgetAssessment[]>;
   /** Resolves with the next finished record (or the last one if already done). Rejects on a failed run. */
   whenDone(): Promise<PageRunRecord | BulkPageRunRecord>;
   /**
@@ -104,6 +112,7 @@ export type BenchAdapter = {
     opts: BulkRunOpts,
     signals: { onProgress: (progress: BenchProgress) => void },
   ) => Promise<BulkPageRunRecord>;
+  estimateBulkBudgets?: (opts?: BulkRunOpts) => Promise<CellBudgetAssessment[]>;
 };
 
 export function installBenchApi(
@@ -169,6 +178,12 @@ export function installBenchApi(
     },
     estimateBudgets(opts = {}) {
       return adapter.estimateBudgets(opts);
+    },
+    estimateBulkBudgets(opts = {}) {
+      if (!adapter.estimateBulkBudgets) {
+        throw new Error("bench: estimateBulkBudgets is not available on this page");
+      }
+      return adapter.estimateBulkBudgets(opts);
     },
     probeTextWidths(sample) {
       return adapter.probeTextWidths(sample);
@@ -256,7 +271,16 @@ export function parseBulkAutoParams(search: string): BulkRunOpts | null {
     );
   if (strategies.length > 0) opts.strategies = [...new Set(strategies)];
 
-  for (const name of ["warmup", "iterations", "maxDurationMs", "cooldownMs", "widthPx", "reLayoutWidthPx", "seed"] as const) {
+  for (const name of [
+    "warmup",
+    "iterations",
+    "maxDurationMs",
+    "cooldownMs",
+    "widthPx",
+    "reLayoutWidthPx",
+    "seed",
+    "vocabularySize",
+  ] as const) {
     const value = positiveInt(params.get(name));
     if (value !== undefined) opts[name] = value;
   }

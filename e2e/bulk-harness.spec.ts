@@ -36,6 +36,13 @@ test("bulk harness runBulk covers four series × two scenarios at N=10", async (
   expect(record.config.paragraphCounts).toEqual([10]);
   expect(record.cells).toHaveLength(8);
 
+  const byScenario = {
+    "first-render": record.cells.filter((c) => c.scenario === "first-render"),
+    "re-layout": record.cells.filter((c) => c.scenario === "re-layout"),
+  };
+  expect(byScenario["first-render"]).toHaveLength(4);
+  expect(byScenario["re-layout"]).toHaveLength(4);
+
   for (const cell of record.cells) {
     expect(cell.error).toBeNull();
     expect(cell.batchSize).toBe(1);
@@ -48,13 +55,10 @@ test("bulk harness runBulk covers four series × two scenarios at N=10", async (
     expect(["first-render", "re-layout"]).toContain(cell.scenario);
   }
 
-  const strategies = new Set(record.cells.map((c) => c.strategy));
-  expect([...strategies].sort()).toEqual([
-    "canvas",
-    "dom-batched",
-    "dom-thrashed",
-    "pretext",
-  ]);
+  for (const scenario of ["first-render", "re-layout"] as const) {
+    const strategies = [...new Set(byScenario[scenario].map((c) => c.strategy))].sort();
+    expect(strategies).toEqual(["canvas", "dom-batched", "dom-thrashed", "pretext"]);
+  }
 
   expect(await page.evaluate(() => window.__bench!.status)).toBe("done");
   await expect(page.getByTestId("bulk-bench")).toHaveAttribute("data-bench-status", "done");

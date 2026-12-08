@@ -402,6 +402,196 @@ describe("runBulkSession", () => {
     expect(fast.nSamples).toBe(10);
   });
 
+  it("counts preflight measurement wall when allowTruncation is false (8 s passes)", async () => {
+    const run = async (allowTruncation: boolean) => {
+      let clock = 0;
+      const strategies = {
+        ...fakeMap,
+        canvas: {
+          name: "canvas" as const,
+          prepareForTexts: async (texts: string[]) => ({
+            prepareMs: 0,
+            measureAll: () => {
+              clock += 8_000;
+              return texts.map(() => 1);
+            },
+          }),
+        },
+      };
+      const results = await runBulkSession(
+        {
+          paragraphCounts: [10],
+          scenarios: ["first-render"],
+          strategies: ["canvas"],
+          warmup: 5,
+          // iterations omitted: capped from pass cost
+          allowTruncation,
+        },
+        {},
+        { ...deps, strategies, now: () => clock },
+      );
+      return { cell: results[0]!, clock };
+    };
+
+    const falsy = await run(false);
+    const truthy = await run(true);
+    expect(falsy.cell.didNotConverge).toBe(true);
+    expect(truthy.cell.didNotConverge).toBe(true);
+    expect(falsy.cell.nSamples).toBe(0);
+    expect(truthy.cell.nSamples).toBe(0);
+    expect(falsy.clock).toBeLessThan(40_000);
+    expect(truthy.clock).toBeLessThan(40_000);
+  });
+
+  it("counts preflight measurement wall when allowTruncation is false (4 s passes)", async () => {
+    const run = async (allowTruncation: boolean) => {
+      let clock = 0;
+      const strategies = {
+        ...fakeMap,
+        canvas: {
+          name: "canvas" as const,
+          prepareForTexts: async (texts: string[]) => ({
+            prepareMs: 0,
+            measureAll: () => {
+              clock += 4_000;
+              return texts.map(() => 1);
+            },
+          }),
+        },
+      };
+      const results = await runBulkSession(
+        {
+          paragraphCounts: [10],
+          scenarios: ["first-render"],
+          strategies: ["canvas"],
+          warmup: 5,
+          allowTruncation,
+        },
+        {},
+        { ...deps, strategies, now: () => clock },
+      );
+      return { cell: results[0]!, clock };
+    };
+
+    const falsy = await run(false);
+    const truthy = await run(true);
+    expect(falsy.cell.didNotConverge).toBe(true);
+    expect(truthy.cell.didNotConverge).toBe(true);
+    // allowTruncation true: estimate 24 s then up to two timed samples before wall.
+    expect(truthy.cell.nSamples).toBeLessThanOrEqual(2);
+    // allowTruncation false must not ignore the 24 s preflight and run a full capped n.
+    expect(falsy.cell.nSamples).toBeLessThanOrEqual(truthy.cell.nSamples);
+    expect(falsy.clock).toBeLessThan(45_000);
+    expect(truthy.clock).toBeLessThan(45_000);
+  });
+
+  it("upfrontBudget also carries preflight wall into the 30 s stop", async () => {
+    let clock = 0;
+    const strategies = {
+      ...fakeMap,
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => {
+            clock += 8_000;
+            return texts.map(() => 1);
+          },
+        }),
+      },
+    };
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [10],
+        scenarios: ["first-render"],
+        strategies: ["canvas"],
+        warmup: 5,
+        allowTruncation: true,
+        upfrontBudget: true,
+      },
+      {},
+      { ...deps, strategies, now: () => clock },
+    );
+    expect(results[0]!.didNotConverge).toBe(true);
+    expect(results[0]!.nSamples).toBe(0);
+  });
+
+  it("caller-supplied sampleCostMsByKey does not invent preflight wall", async () => {
+    let clock = 0;
+    const strategies = {
+      ...fakeMap,
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => {
+            clock += 8_000;
+            return texts.map(() => 1);
+          },
+        }),
+      },
+    };
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [10],
+        scenarios: ["first-render"],
+        strategies: ["canvas"],
+        warmup: 5,
+        allowTruncation: false,
+        sampleCostMsByKey: { "canvas-first-render-n10": 8_000 },
+      },
+      {},
+      { ...deps, strategies, now: () => clock },
+    );
+    const cell = results[0]!;
+    // No preflight measure; capped n=3 finishes in 24 s.
+    expect(cell.didNotConverge).toBe(false);
+    expect(cell.nSamples).toBe(3);
+    expect(clock).toBe(24_000);
+  });
+
+  it("re-layout establish over 30 s records DidNotConverge when allowTruncation is false", async () => {
+    const run = async (allowTruncation: boolean) => {
+      let clock = 0;
+      const strategies = {
+        ...fakeMap,
+        canvas: {
+          name: "canvas" as const,
+          prepareForTexts: async (texts: string[]) => ({
+            prepareMs: 0,
+            measureAll: () => {
+              clock += 34_000;
+              return texts.map(() => 1);
+            },
+          }),
+        },
+      };
+      const results = await runBulkSession(
+        {
+          paragraphCounts: [10_000],
+          scenarios: ["re-layout"],
+          strategies: ["canvas"],
+          warmup: 5,
+          allowTruncation,
+        },
+        {},
+        { ...deps, strategies, now: () => clock },
+      );
+      return results[0]!;
+    };
+
+    await expect(run(false)).resolves.toMatchObject({
+      didNotConverge: true,
+      nSamples: 0,
+      error: { name: BULK_DID_NOT_CONVERGE_ERROR },
+    });
+    await expect(run(true)).resolves.toMatchObject({
+      didNotConverge: true,
+      nSamples: 0,
+      error: { name: BULK_DID_NOT_CONVERGE_ERROR },
+    });
+  });
+
   it("isBulkNonConvergenceBudget separates 30 s rule from short-budget refuse", () => {
     expect(
       isBulkNonConvergenceBudget({

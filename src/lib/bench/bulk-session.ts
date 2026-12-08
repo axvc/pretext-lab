@@ -184,6 +184,17 @@ export type BulkSessionConfig = {
   allowTruncation?: boolean;
   sampleCostMsByKey?: Record<string, number>;
   upfrontBudget?: boolean;
+  /**
+   * Wall ms spent measuring each cell during budget preflight (establish +
+   * estimate/warmup + restore). Filled by runBulkSession; not a public opt.
+   * Absent for keys whose cost came from a caller-supplied sampleCostMsByKey.
+   */
+  preflightMeasuredWallMsByKey?: Record<string, number>;
+  /**
+   * Cell keys that hit the 30 s stop during preflight (including establish-only
+   * with no pass cost). Soft-pathed when allowTruncation is false.
+   */
+  preflightNonConvergenceKeys?: ReadonlySet<string>;
 };
 
 export type BulkSessionHooks = {
@@ -459,21 +470,34 @@ function makeTimedPass(
   };
 }
 
+export type BulkBudgetPreflight = {
+  assessments: CellBudgetAssessment[];
+  /**
+   * Wall ms spent measuring each cell in this preflight. Only keys that were
+   * actually measured (not caller-supplied sampleCostMsByKey).
+   */
+  measuredWallMsByKey: Record<string, number>;
+  /** Keys that hit the 30 s stop during preflight (soft-path non-convergence). */
+  nonConvergenceKeys: Set<string>;
+};
+
 /**
  * Estimate every planned cell's sample cost (warmup + full pass) without timed samples.
- * Used for Mac-runner preflight and when allowTruncation === false.
+ * Used for Mac-runner preflight and when allowTruncation === false / upfrontBudget.
  */
-export async function estimateBulkSessionBudgets(
+async function runBulkBudgetPreflight(
   config: BulkSessionConfig,
   hooks: BulkSessionHooks = {},
   deps: BulkSessionDeps = {},
-): Promise<CellBudgetAssessment[]> {
+): Promise<BulkBudgetPreflight> {
   const cfg = defaultConfig(config);
   const strategies = deps.strategies ?? bulkStrategyMap;
   const fonts = deps.waitForFonts ?? waitForFonts;
   const idle = deps.waitForIdle ?? waitForIdle;
   const now = deps.now ?? (() => performance.now());
   const assessments: CellBudgetAssessment[] = [];
+  const measuredWallMsByKey: Record<string, number> = {};
+  const nonConvergenceKeys = new Set<string>();
 
   await fonts();
 
@@ -483,6 +507,7 @@ export async function estimateBulkSessionBudgets(
         const key = bulkCellKey(strategyName, scenario, paragraphCount);
         const explicit = cfg.sampleCostMsByKey?.[key];
         if (explicit !== undefined) {
+          // Caller-supplied cost: no measurement wall to carry forward.
           const plan = planBulkSampling({
             paragraphCount,
             estimatedPassMs: explicit,
@@ -494,6 +519,9 @@ export async function estimateBulkSessionBudgets(
             maxDurationMs: plan.maxDurationMs,
             sampleMs: explicit,
           });
+          if (isBulkNonConvergenceBudget(a)) {
+            nonConvergenceKeys.add(key);
+          }
           hooks.onBudget?.(a);
           assessments.push(a);
           continue;
@@ -525,6 +553,9 @@ export async function estimateBulkSessionBudgets(
             cellWallStart,
             cellWallLimitMs: BULK_NON_CONVERGENCE_MS,
           });
+          const measuredWallMs = now() - cellWallStart;
+          measuredWallMsByKey[key] = measuredWallMs;
+
           const estimatedPassMs = estimate.estimatedPassMs;
           const plan = planBulkSampling({
             paragraphCount,
@@ -537,14 +568,23 @@ export async function estimateBulkSessionBudgets(
             maxDurationMs: plan.maxDurationMs,
             sampleMs: estimatedPassMs,
           });
-          if (estimate.abortedForNonConvergence && a.sampleMs !== null && a.sampleMs < BULK_NON_CONVERGENCE_MS) {
-            // Cell wall burned the 30 s window across multiple shorter passes.
+          if (estimate.abortedForNonConvergence || measuredWallMs >= BULK_NON_CONVERGENCE_MS) {
+            nonConvergenceKeys.add(key);
             a.warning =
               (a.warning ? `${a.warning}; ` : "") +
               `${BULK_DID_NOT_CONVERGE_MESSAGE} during estimate`;
-            a.wouldTruncate = true;
+            // Soft-path even when sampleMs is null (establish burned the window).
             a.requiresAllowTruncation = true;
-            a.status = "would_truncate";
+            if (a.sampleMs === null) {
+              a.status = "would_truncate";
+              a.wouldTruncate = true;
+              a.unknown = false;
+            } else if (a.sampleMs < BULK_NON_CONVERGENCE_MS) {
+              a.wouldTruncate = true;
+              a.status = "would_truncate";
+            }
+          } else if (isBulkNonConvergenceBudget(a)) {
+            nonConvergenceKeys.add(key);
           }
           hooks.onBudget?.(a);
           assessments.push(a);
@@ -571,6 +611,16 @@ export async function estimateBulkSessionBudgets(
       }
     }
   }
+  return { assessments, measuredWallMsByKey, nonConvergenceKeys };
+}
+
+/** Public budget preflight: assessments only (Mac runner / page API). */
+export async function estimateBulkSessionBudgets(
+  config: BulkSessionConfig,
+  hooks: BulkSessionHooks = {},
+  deps: BulkSessionDeps = {},
+): Promise<CellBudgetAssessment[]> {
+  const { assessments } = await runBulkBudgetPreflight(config, hooks, deps);
   return assessments;
 }
 
@@ -610,8 +660,55 @@ async function runOneBulkCell(
     const prepareMs = prepared.prepareMs;
     const pass = makeTimedPass(prepared, scenario, widthPx, reLayoutWidthPx);
 
-    // Cell wall for AXV-758: estimate/warmup + restore + timed loop (not prepare).
-    const cellWallStart = now();
+    // Preflight measurement wall (allowTruncation false / upfrontBudget) counts
+    // toward this cell's 30 s stop. Caller-supplied sampleCostMsByKey has no entry.
+    const priorWallMs = config.preflightMeasuredWallMsByKey?.[key] ?? 0;
+    const preflightNonConvergence =
+      config.preflightNonConvergenceKeys?.has(key) === true;
+
+    const emitNonConvergenceEarly = (tierLabel: string, budget?: CellBudgetAssessment): BulkCellResult => {
+      const result = didNotConvergeResult({
+        key,
+        strategy: strategyName,
+        scenario,
+        paragraphCount,
+        prepareMs,
+        cacheState,
+        budget,
+        samplingTier: tierLabel,
+      });
+      hooks.onCellState?.(key, {
+        kind: "error",
+        message: BULK_DID_NOT_CONVERGE_MESSAGE,
+      });
+      return result;
+    };
+
+    // Already spent the 30 s window in preflight: do not establish or time again.
+    if (priorWallMs >= BULK_NON_CONVERGENCE_MS || preflightNonConvergence) {
+      const plan = planBulkSampling({
+        paragraphCount,
+        estimatedPassMs: config.sampleCostMsByKey?.[key] ?? null,
+        overrideMaxDurationMs: config.maxDurationMs,
+      });
+      const tierLabel = samplingTierLabel({
+        targetN: config.iterations ?? plan.targetN,
+        planTier: plan.tier,
+        iterationsOverride: config.iterations,
+      });
+      const budget = assessCellBudget({
+        key,
+        requestedN: config.iterations ?? plan.targetN,
+        maxDurationMs: plan.maxDurationMs,
+        sampleMs: config.sampleCostMsByKey?.[key] ?? null,
+      });
+      hooks.onBudget?.(budget);
+      return emitNonConvergenceEarly(tierLabel, budget);
+    }
+
+    // Cell wall for AXV-758: prior preflight measure + establish + estimate + timed loop.
+    const localWallStart = now();
+    const cellWallElapsed = () => priorWallMs + (now() - localWallStart);
 
     // Establish layout at widthPx once for re-layout before timing / estimate.
     if (scenario === "re-layout") {
@@ -624,7 +721,8 @@ async function runOneBulkCell(
       now,
       after: pass.afterSample,
       abortIfPassExceedsMs: BULK_NON_CONVERGENCE_MS,
-      cellWallStart,
+      // Limit remaining cell wall, not a fresh 30 s, when priorWallMs > 0.
+      cellWallStart: localWallStart - priorWallMs,
       cellWallLimitMs: BULK_NON_CONVERGENCE_MS,
     });
     const estimatedPassMs = estimate.estimatedPassMs;
@@ -687,7 +785,11 @@ async function runOneBulkCell(
     // AXV-758: 30 s rule records didNotConverge and continues. Other AXV-757
     // refusals (unknown cost, short smoke budget) still throw when disallowed.
     if (budget.requiresAllowTruncation && config.allowTruncation === false) {
-      if (isBulkNonConvergenceBudget(budget) || estimate.abortedForNonConvergence) {
+      if (
+        isBulkNonConvergenceBudget(budget) ||
+        estimate.abortedForNonConvergence ||
+        preflightNonConvergence
+      ) {
         return emitNonConvergence({});
       }
       throw new BudgetRefusalError(
@@ -695,8 +797,6 @@ async function runOneBulkCell(
           `cell budget cannot proceed for n=${targetN} inside maxDurationMs=${plannedMaxDurationMs}`,
       );
     }
-
-    const cellWallElapsed = () => now() - cellWallStart;
 
     // Estimate already used the 30 s window, or one pass cannot finish inside it.
     if (
@@ -840,11 +940,18 @@ export async function runBulkSession(
 
   const needsPreflight = cfg.allowTruncation === false || cfg.upfrontBudget === true;
   if (needsPreflight) {
-    const assessments = await estimateBulkSessionBudgets(cfg, hooks, deps);
+    const { assessments, measuredWallMsByKey, nonConvergenceKeys } = await runBulkBudgetPreflight(
+      cfg,
+      hooks,
+      deps,
+    );
     if (cfg.allowTruncation === false) {
-      const hard = assessments.filter(
-        (a) => a.requiresAllowTruncation && !isBulkNonConvergenceBudget(a),
-      );
+      const hard = assessments.filter((a) => {
+        if (!a.requiresAllowTruncation) return false;
+        if (a.key && nonConvergenceKeys.has(a.key)) return false;
+        if (isBulkNonConvergenceBudget(a)) return false;
+        return true;
+      });
       if (hard.length > 0) {
         const detail = hard.map((a) => a.warning ?? a.key ?? "cell").join("; ");
         throw new Error(`budget preflight refused before timing: ${detail}`);
@@ -858,6 +965,9 @@ export async function runBulkSession(
       }
     }
     cfg.sampleCostMsByKey = fromEstimate;
+    // Measured preflight wall counts toward each cell's 30 s stop (AXV-758).
+    cfg.preflightMeasuredWallMsByKey = measuredWallMsByKey;
+    cfg.preflightNonConvergenceKeys = nonConvergenceKeys;
   } else {
     const fonts = deps.waitForFonts ?? waitForFonts;
     await fonts();

@@ -70,9 +70,10 @@ export function bulkFixtureId(
  * cold + canvas: prepareForTexts already builds a fresh Map (no module cache).
  * warm: leave caches as they are.
  *
- * Called for every cell in preflight and again for every timed cell. After a
- * cold preflight estimate, the timed cell clears again so the estimate's
- * prepare does not warm the timed run.
+ * Called before each cell's prepare. When a per-cell preflight hands off its
+ * prepared measurer, the timed pass skips prepare and does not clear again.
+ * Without a handoff, a cold timed prepare clears so a prior estimate cannot
+ * warm pretext before timed samples.
  */
 export function applyBulkCacheState(
   strategyName: BulkStrategyName,
@@ -178,8 +179,8 @@ export type BulkSessionConfig = {
   identical?: boolean;
   /**
    * cold (default): clearCache before pretext prepare; canvas starts a fresh Map.
-   * warm: leave caches as they are. Applied per cell before prepare, including
-   * budget preflight; cold clears again before the timed cell prepare.
+   * warm: leave caches as they are. Applied before each cell's prepare. When
+   * preflight hands off prepared state, the timed pass does not clear again.
    */
   cacheState?: BulkCacheState;
   allowTruncation?: boolean;
@@ -198,8 +199,9 @@ export type BulkSessionConfig = {
    */
   preflightNonConvergenceKeys?: ReadonlySet<string>;
   /**
-   * Prepared measurers handed off from preflight so re-layout does not
-   * establish 600px a second time inside the cell wall. Session-owned.
+   * At most one prepared measurer handed off from that cell's just-finished
+   * preflight so re-layout does not establish 600px again. Session-owned;
+   * never holds another cell's prepared state while a different cell runs.
    */
   preflightPreparedByKey?: Record<string, BulkPreparedHandoff>;
 };
@@ -496,159 +498,26 @@ export type BulkBudgetPreflight = {
    * was already ≥ 30 s). Not keys that merely would truncate a requested n.
    */
   nonConvergenceKeys: Set<string>;
-  /**
-   * Prepared measurers kept alive for the timed pass so re-layout does not
-   * pay a second establish inside the cell wall. Empty when handoffPrepared
-   * is false (public estimate-only).
-   */
-  preparedHandoffByKey: Record<string, BulkPreparedHandoff>;
 };
 
-/**
- * Estimate every planned cell's sample cost (warmup + full pass) without timed samples.
- * Used for Mac-runner preflight and when allowTruncation === false / upfrontBudget.
- */
-async function runBulkBudgetPreflight(
-  config: BulkSessionConfig,
-  hooks: BulkSessionHooks = {},
-  deps: BulkSessionDeps = {},
-  opts: { handoffPrepared?: boolean } = {},
-): Promise<BulkBudgetPreflight> {
-  const cfg = defaultConfig(config);
-  const strategies = deps.strategies ?? bulkStrategyMap;
-  const fonts = deps.waitForFonts ?? waitForFonts;
-  const idle = deps.waitForIdle ?? waitForIdle;
-  const now = deps.now ?? (() => performance.now());
-  const handoffPrepared = opts.handoffPrepared === true;
-  const assessments: CellBudgetAssessment[] = [];
-  const measuredWallMsByKey: Record<string, number> = {};
-  const nonConvergenceKeys = new Set<string>();
-  const preparedHandoffByKey: Record<string, BulkPreparedHandoff> = {};
+type MeasureOneBulkCellBudgetResult = {
+  assessment: CellBudgetAssessment;
+  /** Null when cost came from sampleCostMsByKey (no measurement wall). */
+  measuredWallMs: number | null;
+  nonConvergence: boolean;
+  /** Present only when handoffPrepared and the cell still has wall left. */
+  handoff: BulkPreparedHandoff | null;
+  prepareMs: number | null;
+};
 
-  await fonts();
-
-  for (const strategyName of cfg.strategies) {
-    for (const scenario of cfg.scenarios) {
-      for (const paragraphCount of cfg.paragraphCounts) {
-        const key = bulkCellKey(strategyName, scenario, paragraphCount);
-        const explicit = cfg.sampleCostMsByKey?.[key];
-        if (explicit !== undefined) {
-          // Caller-supplied cost: no measurement wall to carry forward.
-          const plan = planBulkSampling({
-            paragraphCount,
-            estimatedPassMs: explicit,
-            overrideMaxDurationMs: cfg.maxDurationMs,
-          });
-          const a = assessCellBudget({
-            key,
-            requestedN: cfg.iterations ?? plan.targetN,
-            maxDurationMs: plan.maxDurationMs,
-            sampleMs: explicit,
-          });
-          // Only a single pass already ≥ 30 s is immediate non-convergence here.
-          // wouldTruncate alone is not: allowTruncation true still times until the wall.
-          if (explicit >= BULK_NON_CONVERGENCE_MS) {
-            nonConvergenceKeys.add(key);
-          }
-          hooks.onBudget?.(a);
-          assessments.push(a);
-          continue;
-        }
-
-        hooks.onCellState?.(key, { kind: "running", phase: "warmup" });
-        let prepared: BulkPreparedMeasurer | null = null;
-        let handoff = false;
-        try {
-          const texts = bulkFixture(paragraphCount, {
-            seed: cfg.seed,
-            vocabularySize: cfg.vocabularySize,
-            identical: cfg.identical,
-          });
-          applyBulkCacheState(strategyName, cfg.cacheState!);
-          prepared = await strategies[strategyName].prepareForTexts(texts, {
-            font: cfg.font,
-            scenario,
-          });
-          const pass = makeTimedPass(prepared, scenario, cfg.widthPx!, cfg.reLayoutWidthPx!);
-          const cellWallStart = now();
-          if (scenario === "re-layout") {
-            prepared.measureAll(cfg.widthPx!);
-          }
-          const estimate = await estimatePassMs(pass.measureTimed, {
-            warmup: cfg.warmup!,
-            now,
-            after: pass.afterSample,
-            abortIfPassExceedsMs: BULK_NON_CONVERGENCE_MS,
-            cellWallStart,
-            cellWallLimitMs: BULK_NON_CONVERGENCE_MS,
-          });
-          const measuredWallMs = now() - cellWallStart;
-          measuredWallMsByKey[key] = measuredWallMs;
-
-          const estimatedPassMs = estimate.estimatedPassMs;
-          const plan = planBulkSampling({
-            paragraphCount,
-            estimatedPassMs,
-            overrideMaxDurationMs: cfg.maxDurationMs,
-          });
-          const a = assessCellBudget({
-            key,
-            requestedN: cfg.iterations ?? plan.targetN,
-            maxDurationMs: plan.maxDurationMs,
-            sampleMs: estimatedPassMs,
-          });
-          // Wall (or single pass) already hit 30 s during preflight. Do not add
-          // keys merely because requested n would truncate under a 30 s budget.
-          if (estimate.abortedForNonConvergence || measuredWallMs >= BULK_NON_CONVERGENCE_MS) {
-            nonConvergenceKeys.add(key);
-            a.warning =
-              (a.warning ? `${a.warning}; ` : "") +
-              `${BULK_DID_NOT_CONVERGE_MESSAGE} during estimate`;
-            // Soft-path even when sampleMs is null (establish burned the window).
-            a.requiresAllowTruncation = true;
-            if (a.sampleMs === null) {
-              a.status = "would_truncate";
-              a.wouldTruncate = true;
-              a.unknown = false;
-            } else if (a.sampleMs < BULK_NON_CONVERGENCE_MS) {
-              a.wouldTruncate = true;
-              a.status = "would_truncate";
-            }
-          } else if (handoffPrepared) {
-            // Keep prepared state for the timed cell (re-layout already at 600).
-            preparedHandoffByKey[key] = {
-              prepared,
-              establishedAtWidth: scenario === "re-layout",
-            };
-            handoff = true;
-            prepared = null;
-          }
-          hooks.onBudget?.(a);
-          assessments.push(a);
-        } catch (error) {
-          const a = assessCellBudget({
-            key,
-            requestedN: cfg.iterations ?? BULK_DEEP_TARGET_N,
-            maxDurationMs:
-              cfg.maxDurationMs ??
-              resolveBulkDurationBudget({
-                paragraphCount,
-                estimatedPassMs: null,
-              }),
-            sampleMs: null,
-          });
-          a.warning = `${a.warning ?? `cell ${key} budget: cannot verify`}; estimate failed: ${errorMessage(error)}`;
-          hooks.onBudget?.(a);
-          assessments.push(a);
-        } finally {
-          if (!handoff) prepared?.teardown?.();
-        }
-        hooks.onCellState?.(key, { kind: "pending" });
-        await idle();
-      }
-    }
-  }
-  return { assessments, measuredWallMsByKey, nonConvergenceKeys, preparedHandoffByKey };
+function isHardBudgetRefuse(
+  a: CellBudgetAssessment,
+  nonConvergence: boolean,
+): boolean {
+  if (!a.requiresAllowTruncation) return false;
+  if (nonConvergence) return false;
+  if (isBulkNonConvergenceBudget(a)) return false;
+  return true;
 }
 
 function teardownPreparedHandoffs(handoffs: Record<string, BulkPreparedHandoff>): void {
@@ -658,15 +527,198 @@ function teardownPreparedHandoffs(handoffs: Record<string, BulkPreparedHandoff>)
   }
 }
 
+/**
+ * Estimate one cell's sample cost. When handoffPrepared is true and the cell
+ * still has wall left, returns the prepared measurer for immediate timed use
+ * (re-layout already at widthPx). Otherwise always tears down.
+ */
+async function measureOneBulkCellBudget(
+  strategyName: BulkStrategyName,
+  scenario: BulkScenario,
+  paragraphCount: number,
+  config: ReturnType<typeof defaultConfig>,
+  hooks: BulkSessionHooks,
+  deps: BulkSessionDeps,
+  opts: { handoffPrepared?: boolean } = {},
+): Promise<MeasureOneBulkCellBudgetResult> {
+  const strategies = deps.strategies ?? bulkStrategyMap;
+  const now = deps.now ?? (() => performance.now());
+  const handoffPrepared = opts.handoffPrepared === true;
+  const key = bulkCellKey(strategyName, scenario, paragraphCount);
+  const explicit = config.sampleCostMsByKey?.[key];
+
+  if (explicit !== undefined) {
+    const plan = planBulkSampling({
+      paragraphCount,
+      estimatedPassMs: explicit,
+      overrideMaxDurationMs: config.maxDurationMs,
+    });
+    const a = assessCellBudget({
+      key,
+      requestedN: config.iterations ?? plan.targetN,
+      maxDurationMs: plan.maxDurationMs,
+      sampleMs: explicit,
+    });
+    const nonConvergence = explicit >= BULK_NON_CONVERGENCE_MS;
+    hooks.onBudget?.(a);
+    return {
+      assessment: a,
+      measuredWallMs: null,
+      nonConvergence,
+      handoff: null,
+      prepareMs: null,
+    };
+  }
+
+  hooks.onCellState?.(key, { kind: "running", phase: "warmup" });
+  let prepared: BulkPreparedMeasurer | null = null;
+  let handoff: BulkPreparedHandoff | null = null;
+  try {
+    const texts = bulkFixture(paragraphCount, {
+      seed: config.seed,
+      vocabularySize: config.vocabularySize,
+      identical: config.identical,
+    });
+    applyBulkCacheState(strategyName, config.cacheState!);
+    prepared = await strategies[strategyName].prepareForTexts(texts, {
+      font: config.font,
+      scenario,
+    });
+    const prepareMs = prepared.prepareMs;
+    const pass = makeTimedPass(prepared, scenario, config.widthPx!, config.reLayoutWidthPx!);
+    const cellWallStart = now();
+    if (scenario === "re-layout") {
+      prepared.measureAll(config.widthPx!);
+    }
+    const estimate = await estimatePassMs(pass.measureTimed, {
+      warmup: config.warmup!,
+      now,
+      after: pass.afterSample,
+      abortIfPassExceedsMs: BULK_NON_CONVERGENCE_MS,
+      cellWallStart,
+      cellWallLimitMs: BULK_NON_CONVERGENCE_MS,
+    });
+    const measuredWallMs = now() - cellWallStart;
+    const estimatedPassMs = estimate.estimatedPassMs;
+    const plan = planBulkSampling({
+      paragraphCount,
+      estimatedPassMs,
+      overrideMaxDurationMs: config.maxDurationMs,
+    });
+    const a = assessCellBudget({
+      key,
+      requestedN: config.iterations ?? plan.targetN,
+      maxDurationMs: plan.maxDurationMs,
+      sampleMs: estimatedPassMs,
+    });
+    let nonConvergence = false;
+    if (estimate.abortedForNonConvergence || measuredWallMs >= BULK_NON_CONVERGENCE_MS) {
+      nonConvergence = true;
+      a.warning =
+        (a.warning ? `${a.warning}; ` : "") +
+        `${BULK_DID_NOT_CONVERGE_MESSAGE} during estimate`;
+      a.requiresAllowTruncation = true;
+      if (a.sampleMs === null) {
+        a.status = "would_truncate";
+        a.wouldTruncate = true;
+        a.unknown = false;
+      } else if (a.sampleMs < BULK_NON_CONVERGENCE_MS) {
+        a.wouldTruncate = true;
+        a.status = "would_truncate";
+      }
+    } else if (handoffPrepared) {
+      handoff = {
+        prepared,
+        establishedAtWidth: scenario === "re-layout",
+      };
+      prepared = null;
+    }
+    hooks.onBudget?.(a);
+    return {
+      assessment: a,
+      measuredWallMs,
+      nonConvergence,
+      handoff,
+      prepareMs,
+    };
+  } catch (error) {
+    const a = assessCellBudget({
+      key,
+      requestedN: config.iterations ?? BULK_DEEP_TARGET_N,
+      maxDurationMs:
+        config.maxDurationMs ??
+        resolveBulkDurationBudget({
+          paragraphCount,
+          estimatedPassMs: null,
+        }),
+      sampleMs: null,
+    });
+    a.warning = `${a.warning ?? `cell ${key} budget: cannot verify`}; estimate failed: ${errorMessage(error)}`;
+    hooks.onBudget?.(a);
+    return {
+      assessment: a,
+      measuredWallMs: null,
+      nonConvergence: false,
+      handoff: null,
+      prepareMs: prepared?.prepareMs ?? null,
+    };
+  } finally {
+    if (!handoff) prepared?.teardown?.();
+  }
+}
+
+/**
+ * Estimate every planned cell's sample cost without timed samples.
+ * Always tears down after each cell (max one prepared live). Used by
+ * estimateBulkSessionBudgets (Mac runner / page API).
+ */
+async function runBulkBudgetPreflight(
+  config: BulkSessionConfig,
+  hooks: BulkSessionHooks = {},
+  deps: BulkSessionDeps = {},
+): Promise<BulkBudgetPreflight> {
+  const cfg = defaultConfig(config);
+  const fonts = deps.waitForFonts ?? waitForFonts;
+  const idle = deps.waitForIdle ?? waitForIdle;
+  const assessments: CellBudgetAssessment[] = [];
+  const measuredWallMsByKey: Record<string, number> = {};
+  const nonConvergenceKeys = new Set<string>();
+
+  await fonts();
+
+  for (const strategyName of cfg.strategies) {
+    for (const scenario of cfg.scenarios) {
+      for (const paragraphCount of cfg.paragraphCounts) {
+        const key = bulkCellKey(strategyName, scenario, paragraphCount);
+        const one = await measureOneBulkCellBudget(
+          strategyName,
+          scenario,
+          paragraphCount,
+          cfg,
+          hooks,
+          deps,
+          { handoffPrepared: false },
+        );
+        assessments.push(one.assessment);
+        if (one.measuredWallMs !== null) {
+          measuredWallMsByKey[key] = one.measuredWallMs;
+        }
+        if (one.nonConvergence) nonConvergenceKeys.add(key);
+        hooks.onCellState?.(key, { kind: "pending" });
+        await idle();
+      }
+    }
+  }
+  return { assessments, measuredWallMsByKey, nonConvergenceKeys };
+}
+
 /** Public budget preflight: assessments only (Mac runner / page API). Always tears down. */
 export async function estimateBulkSessionBudgets(
   config: BulkSessionConfig,
   hooks: BulkSessionHooks = {},
   deps: BulkSessionDeps = {},
 ): Promise<CellBudgetAssessment[]> {
-  const { assessments } = await runBulkBudgetPreflight(config, hooks, deps, {
-    handoffPrepared: false,
-  });
+  const { assessments } = await runBulkBudgetPreflight(config, hooks, deps);
   return assessments;
 }
 
@@ -983,10 +1035,15 @@ async function runOneBulkCell(
 
 /**
  * Strategy-major × scenario × N bulk session. batchSize is always 1.
- * When allowTruncation === false, estimates every cell first. Hard AXV-757
- * refusals (unknown cost, short smoke budget) still abort the session before
- * timing. AXV-758 30 s non-convergence refusals do not abort: those cells
- * record didNotConverge during the timed pass and other cells continue.
+ *
+ * When allowTruncation === false or upfrontBudget === true, each cell is
+ * estimated immediately before it is timed. The prepared measurer is handed
+ * to that cell's timed pass only (re-layout establishes 600px once), then
+ * torn down before the next cell. Hard AXV-757 refusals (unknown cost, short
+ * smoke budget) abort before that cell's timed samples; caller-supplied costs
+ * that hard-refuse are scanned before any cell runs. AXV-758 30 s
+ * non-convergence refusals do not abort: those cells record didNotConverge
+ * and other cells continue.
  */
 export async function runBulkSession(
   config: BulkSessionConfig,
@@ -995,46 +1052,138 @@ export async function runBulkSession(
 ): Promise<BulkCellResult[]> {
   const cfg = defaultConfig(config);
   const idle = deps.waitForIdle ?? waitForIdle;
-
+  const fonts = deps.waitForFonts ?? waitForFonts;
   const needsPreflight = cfg.allowTruncation === false || cfg.upfrontBudget === true;
-  if (needsPreflight) {
-    const { assessments, measuredWallMsByKey, nonConvergenceKeys, preparedHandoffByKey } =
-      await runBulkBudgetPreflight(cfg, hooks, deps, { handoffPrepared: true });
-    if (cfg.allowTruncation === false) {
-      const hard = assessments.filter((a) => {
-        if (!a.requiresAllowTruncation) return false;
-        if (a.key && nonConvergenceKeys.has(a.key)) return false;
-        if (isBulkNonConvergenceBudget(a)) return false;
-        return true;
-      });
-      if (hard.length > 0) {
-        teardownPreparedHandoffs(preparedHandoffByKey);
-        const detail = hard.map((a) => a.warning ?? a.key ?? "cell").join("; ");
-        throw new Error(`budget preflight refused before timing: ${detail}`);
+
+  await fonts();
+
+  // Caller-supplied costs: refuse hard AXV-757 budgets before any cell work.
+  if (cfg.allowTruncation === false && cfg.sampleCostMsByKey) {
+    const hardExplicit: CellBudgetAssessment[] = [];
+    for (const strategyName of cfg.strategies) {
+      for (const scenario of cfg.scenarios) {
+        for (const paragraphCount of cfg.paragraphCounts) {
+          const key = bulkCellKey(strategyName, scenario, paragraphCount);
+          const explicit = cfg.sampleCostMsByKey[key];
+          if (explicit === undefined) continue;
+          const one = await measureOneBulkCellBudget(
+            strategyName,
+            scenario,
+            paragraphCount,
+            cfg,
+            hooks,
+            deps,
+          );
+          if (isHardBudgetRefuse(one.assessment, one.nonConvergence)) {
+            hardExplicit.push(one.assessment);
+          }
+        }
       }
     }
-    // Carry verified sample costs into the timed pass so cells do not re-guess.
-    const fromEstimate: Record<string, number> = { ...(cfg.sampleCostMsByKey ?? {}) };
-    for (const a of assessments) {
-      if (a.key && a.sampleMs !== null && a.sampleMs > 0 && fromEstimate[a.key] === undefined) {
-        fromEstimate[a.key] = a.sampleMs;
-      }
+    if (hardExplicit.length > 0) {
+      const detail = hardExplicit.map((a) => a.warning ?? a.key ?? "cell").join("; ");
+      throw new Error(`budget preflight refused before timing: ${detail}`);
     }
-    cfg.sampleCostMsByKey = fromEstimate;
-    // Measured preflight wall counts toward each cell's 30 s stop (AXV-758).
-    cfg.preflightMeasuredWallMsByKey = measuredWallMsByKey;
-    cfg.preflightNonConvergenceKeys = nonConvergenceKeys;
-    cfg.preflightPreparedByKey = preparedHandoffByKey;
-  } else {
-    const fonts = deps.waitForFonts ?? waitForFonts;
-    await fonts();
   }
 
   const all: BulkCellResult[] = [];
+  const handoffSlot: Record<string, BulkPreparedHandoff> = {};
+  const measuredWallMsByKey: Record<string, number> = {
+    ...(cfg.preflightMeasuredWallMsByKey ?? {}),
+  };
+  const nonConvergenceKeys = new Set<string>(cfg.preflightNonConvergenceKeys ?? []);
+  const sampleCostMsByKey: Record<string, number> = { ...(cfg.sampleCostMsByKey ?? {}) };
+  cfg.preflightPreparedByKey = handoffSlot;
+  cfg.preflightMeasuredWallMsByKey = measuredWallMsByKey;
+  cfg.preflightNonConvergenceKeys = nonConvergenceKeys;
+  cfg.sampleCostMsByKey = sampleCostMsByKey;
+
   try {
     for (const strategyName of cfg.strategies) {
       for (const scenario of cfg.scenarios) {
         for (const paragraphCount of cfg.paragraphCounts) {
+          const key = bulkCellKey(strategyName, scenario, paragraphCount);
+          // Never leave a prior cell's prepared DOM attached into this cell.
+          teardownPreparedHandoffs(handoffSlot);
+
+          if (needsPreflight && sampleCostMsByKey[key] === undefined) {
+            const one = await measureOneBulkCellBudget(
+              strategyName,
+              scenario,
+              paragraphCount,
+              cfg,
+              hooks,
+              deps,
+              { handoffPrepared: true },
+            );
+            if (one.measuredWallMs !== null) {
+              measuredWallMsByKey[key] = one.measuredWallMs;
+            }
+            if (
+              one.assessment.sampleMs !== null &&
+              one.assessment.sampleMs > 0 &&
+              sampleCostMsByKey[key] === undefined
+            ) {
+              sampleCostMsByKey[key] = one.assessment.sampleMs;
+            }
+            if (one.nonConvergence) {
+              nonConvergenceKeys.add(key);
+            }
+
+            if (
+              cfg.allowTruncation === false &&
+              isHardBudgetRefuse(one.assessment, one.nonConvergence)
+            ) {
+              one.handoff?.prepared.teardown?.();
+              const detail = one.assessment.warning ?? key;
+              throw new Error(`budget preflight refused before timing: ${detail}`);
+            }
+
+            if (one.nonConvergence) {
+              // Wall already spent in this cell's estimate; record and continue.
+              hooks.onCellStart?.(key);
+              const plan = planBulkSampling({
+                paragraphCount,
+                estimatedPassMs: one.assessment.sampleMs,
+                overrideMaxDurationMs: cfg.maxDurationMs,
+              });
+              const tierLabel = samplingTierLabel({
+                targetN: cfg.iterations ?? plan.targetN,
+                planTier: plan.tier,
+                iterationsOverride: cfg.iterations,
+              });
+              const result = didNotConvergeResult({
+                key,
+                strategy: strategyName,
+                scenario,
+                paragraphCount,
+                prepareMs: one.prepareMs,
+                cacheState: cfg.cacheState!,
+                budget: one.assessment,
+                samplingTier: tierLabel,
+              });
+              hooks.onCellState?.(key, {
+                kind: "error",
+                message: BULK_DID_NOT_CONVERGE_MESSAGE,
+              });
+              all.push(result);
+              hooks.onCellDone?.(result);
+              await idle();
+              if (cfg.cooldownMs) await sleep(cfg.cooldownMs);
+              continue;
+            }
+
+            if (one.handoff) {
+              handoffSlot[key] = one.handoff;
+            }
+          } else if (
+            needsPreflight &&
+            sampleCostMsByKey[key] !== undefined &&
+            sampleCostMsByKey[key]! >= BULK_NON_CONVERGENCE_MS
+          ) {
+            nonConvergenceKeys.add(key);
+          }
+
           const result = await runOneBulkCell(
             strategyName,
             scenario,
@@ -1051,10 +1200,7 @@ export async function runBulkSession(
       }
     }
   } finally {
-    // Any handoff not consumed (e.g. session threw) must still tear down.
-    if (cfg.preflightPreparedByKey) {
-      teardownPreparedHandoffs(cfg.preflightPreparedByKey);
-    }
+    teardownPreparedHandoffs(handoffSlot);
   }
   return all;
 }

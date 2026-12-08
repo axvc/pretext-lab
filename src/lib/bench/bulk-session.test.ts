@@ -728,18 +728,108 @@ describe("runBulkSession", () => {
     const truthy = await run(true);
 
     // One establish (600), then estimate passes and one timed 480; no second establish.
-    expect(falsy.widths.filter((w) => w === 600).length).toBe(
-      truthy.widths.filter((w) => w === 600).length,
-    );
+    expect(falsy.widths).toEqual([600, 480, 600, 480, 600, 480, 600]);
+    expect(truthy.widths).toEqual(falsy.widths);
     expect(falsy.cell.nSamples).toBe(1);
     expect(truthy.cell.nSamples).toBe(1);
     expect(falsy.cell.didNotConverge).toBe(true);
     expect(truthy.cell.didNotConverge).toBe(true);
     expect(falsy.cell.error).toBeNull();
     expect(truthy.cell.error).toBeNull();
-    // Last timed sample is 480 from established 600, then restore 600.
-    expect(falsy.widths.slice(-2)).toEqual([480, 600]);
-    expect(truthy.widths.slice(-2)).toEqual([480, 600]);
+    expect(falsy.clock).toBe(35_000);
+    expect(truthy.clock).toBe(35_000);
+  });
+
+  it("keeps at most one prepared cell live and one re-layout attached", async () => {
+    let livePrepared = 0;
+    let maxLivePrepared = 0;
+    let attachedRelayout = 0;
+    let maxAttachedRelayout = 0;
+    let prepares = 0;
+    let teardowns = 0;
+
+    const probeStrategy = (name: "dom-batched" | "canvas"): BulkStrategy => ({
+      name,
+      prepareForTexts: async (texts, opts) => {
+        prepares += 1;
+        livePrepared += 1;
+        maxLivePrepared = Math.max(maxLivePrepared, livePrepared);
+        const scenario = opts?.scenario ?? "first-render";
+        let attached = false;
+        return {
+          prepareMs: 0,
+          measureAll: (widthPx: number) => {
+            if (scenario === "re-layout") {
+              if (!attached) {
+                attached = true;
+                attachedRelayout += 1;
+                maxAttachedRelayout = Math.max(maxAttachedRelayout, attachedRelayout);
+              }
+            }
+            return texts.map(() => widthPx);
+          },
+          teardown: () => {
+            teardowns += 1;
+            if (attached) {
+              attached = false;
+              attachedRelayout -= 1;
+            }
+            livePrepared -= 1;
+          },
+        };
+      },
+    });
+
+    const strategies = {
+      ...fakeMap,
+      "dom-batched": probeStrategy("dom-batched"),
+      canvas: probeStrategy("canvas"),
+    };
+
+    await runBulkSession(
+      {
+        paragraphCounts: [10, 100],
+        scenarios: ["re-layout", "first-render"],
+        strategies: ["dom-batched", "canvas"],
+        warmup: 1,
+        iterations: 2,
+        allowTruncation: false,
+        maxDurationMs: 30_000,
+      },
+      {},
+      { ...deps, strategies },
+    );
+
+    // 2 strategies × 2 scenarios × 2 N = 8 cells; each estimated then timed via handoff.
+    expect(prepares).toBe(8);
+    expect(teardowns).toBe(8);
+    expect(maxLivePrepared).toBe(1);
+    expect(maxAttachedRelayout).toBe(1);
+    expect(livePrepared).toBe(0);
+    expect(attachedRelayout).toBe(0);
+
+    prepares = 0;
+    teardowns = 0;
+    livePrepared = 0;
+    maxLivePrepared = 0;
+    attachedRelayout = 0;
+    maxAttachedRelayout = 0;
+    await estimateBulkSessionBudgets(
+      {
+        paragraphCounts: [10, 100],
+        scenarios: ["re-layout", "first-render"],
+        strategies: ["dom-batched", "canvas"],
+        warmup: 1,
+      },
+      {},
+      { ...deps, strategies },
+    );
+    expect(prepares).toBe(8);
+    expect(teardowns).toBe(8);
+    expect(maxLivePrepared).toBe(1);
+    expect(maxAttachedRelayout).toBe(1);
+    expect(livePrepared).toBe(0);
+    expect(attachedRelayout).toBe(0);
   });
 
   it("isBulkNonConvergenceBudget separates 30 s rule from short-budget refuse", () => {

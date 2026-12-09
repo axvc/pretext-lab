@@ -147,18 +147,32 @@ Four series: `dom-batched`, `dom-thrashed`, `canvas`, `pretext`.
 
 - **canvas:** the word-width `Map` lives for the whole cell and starts empty on every `prepareForTexts` (no module-level cache). Distinct vs identical fixtures change how much the shared map hits across paragraphs.
 - **pretext:** the library keeps a global metric cache. `cacheState: "cold"` calls `clearCache()` immediately before `prepareForTexts` for the pretext series. `warm` leaves the cache as it is.
-- Applied **per cell**, before that cell's prepare, including the budget preflight estimate path. Because a cold preflight prepare would warm the cache, cold clears **again** right before the timed cell's prepare so the estimate and the timed run see the same cold start.
+- Applied **per cell**, before that cell's prepare, including the per-cell budget preflight estimate. When preflight hands off prepared state to the timed pass, cold is not cleared again (the timed pass reuses that prepare). Without a handoff, a cold timed prepare clears so a prior estimate cannot warm pretext before timed samples.
 
 ### Sampling
 
 - `batchSize` is always `1` (one sample = one pass over N paragraphs).
 - Target depth comes from `chooseBulkSamplingTier(estimatedPassMs, budgetMs)` in `src/lib/bench/bulk-sampling.ts`: prefer ≥500 passes (p50/p95/p99) when they fit; else ≥100 (p50/p95); else whatever fits the budget. The tier is chosen from measured pass cost and budget, not from N alone.
 - Omit `iterations` / `maxDurationMs` on `runBulk` / `?auto=1&mode=bulk` so `planBulkSampling` decides. Passing them overrides the tier plan (recorded as `samplingTier: overridden:…`).
-- `resolveBulkDurationBudget` raises `maxDurationMs` from N and estimated cost so large N is not clipped by the Exp 01 5 s default. AXV-757 warn / refuse still applies: when `allowTruncation: false`, the harness estimates every cell first and refuses before any timed sample. The `/bench/bulk` page defaults `allowTruncation` to `true` for smoke; Mac benchmark campaigns must pass `false`.
+- `resolveBulkDurationBudget` raises `maxDurationMs` from N and estimated cost so large N is not clipped by the Exp 01 5 s default, then clamps to `BULK_NON_CONVERGENCE_MS` (30 s, AXV-758). Overrides may only lower that ceiling (smoke). AXV-757 warn / refuse still applies for unknown cost and for short smoke budgets that cannot fit the requested n. The `/bench/bulk` page defaults `allowTruncation` to `true` for smoke; Mac benchmark campaigns must pass `false`.
+
+### 30 s non-convergence (AXV-758)
+
+AXV-523 requires that at large N a cell either finishes or honestly reports that it did not converge within 30 s.
+
+- **What the 30 s window includes.** The cell wall clock covers pre-timing measurement work for that cell (re-layout establish, then estimate/warmup passes) and the timed sampling loop. When `allowTruncation: false` or `upfrontBudget: true`, measurement time spent on that cell during budget preflight is included in the same wall (carried as `preflightMeasuredWallMsByKey`). A caller-supplied `sampleCostMsByKey` that skipped measurement does not invent elapsed wall. `prepareForTexts` is outside the window. `afterSample` restore (re-layout 480→600) is outside each sample timer, so it is not charged to `samples` / `totalTimedMs`, but it still advances the cell wall clock. **Restore time counts toward the 30 s stop**, including during estimate and preflight.
+- **One re-layout establish.** Re-layout establishes 600px once inside the cell wall. When `allowTruncation: false` or `upfrontBudget: true`, that cell is estimated immediately before it is timed; the prepared state is handed to the timed pass so 600px is not established again. Only one cell's prepared state is live at a time (torn down before the next cell). The timed sample remains one 600→480 change from the established 600px state. Cold/warm cache semantics stay: cold cleared before the preflight prepare that produced the handoff; the timed pass does not clear again on a handed-off cell. Public `estimateBulkSessionBudgets` still tears down after each cell.
+- Estimate aborts further warmup once a single measure is ≥ 30 s or the cell wall (including restore) has already reached 30 s. It does not start another pass after the window is gone. A single synchronous `measureAll` longer than 30 s still cannot be interrupted mid-call.
+- Ordinary timed-loop `maxDurationMs` counts timed sample work only. Macrotask yields and afterSample restore do not spend that budget (so N=10 / N=100 cells that fit on main are not newly truncated). A separate wall stop still refuses new timed samples once the cell wall (including restore and yield) reaches 30 s.
+- `didNotConverge: true` when the **cell wall** is ≥ 30 s after the cell stops, even if a reduced/capped target n finished, and even if the last sample completed the target. It is not set merely because an explicit requested n cannot fit in 30 s while truncation is allowed and the wall is still under 30 s: with `upfrontBudget: true` and `allowTruncation: true`, the timed loop keeps collecting until the wall (including carried preflight measure time) reaches 30 s. Short smoke budgets below 30 s that stop early stay ordinary `truncated` with `didNotConverge: false`. A capped cell that truly finishes inside 30 s is not marked non-converged merely because n is small.
+- If the cell cannot start useful timed work under the 30 s rule: `didNotConverge: true`, `nSamples: 0`, `error.name: "DidNotConverge"`.
+- When `allowTruncation: false`, a 30 s non-convergence budget refusal records `didNotConverge` on that cell and continues the session, including when re-layout establish alone used up the window and no pass cost was recorded. Unrelated AXV-757 refusals (genuine unknown sample cost, or a short override budget that cannot fit the requested n) abort before that cell's timed samples. Caller-supplied costs that hard-refuse are refused before any cell runs.
+- Bulk timed loops set `yieldBetweenSamples` so each sample is followed by a macrotask gap. That makes a completed 30 s stop observable to WebDriver.
+- Percentile policy is unchanged: non-converged / truncated cells keep p50 only.
 
 ### Per-cell output
 
-Each cell reports `n` (`nSamples` / `summary.n`), `prepareMs`, `layoutMs` (alias of timed `summary.p50` only), `totalTimedMs`, `perParagraphMs` (`p50 / N`), `cacheState`, and within-cell drift `(max - min) / p50`. That drift is not Exp 01 canary drift and not the cross-run coefficient of variation used for the ±15% acceptance check in AXV-526.
+Each cell reports `n` (`nSamples` / `summary.n`), `prepareMs`, `layoutMs` (alias of timed `summary.p50` only), `totalTimedMs`, `perParagraphMs` (`p50 / N`), `cacheState`, `didNotConverge`, and within-cell drift `(max - min) / p50`. That drift is not Exp 01 canary drift and not the cross-run coefficient of variation used for the ±15% acceptance check in AXV-526.
 
 `prepareMs` and layout timings are never summed in the record. Amortized `(prepareMs + p50) / N` is a later analysis step, not a stored field.
 

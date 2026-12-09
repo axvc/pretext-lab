@@ -33,8 +33,23 @@ export function evaluateAcceptance(record: RunRecord): Acceptance {
   }
 
   for (const cell of record.page.cells) {
-    if (cell.error) reasons.push(`cell ${cell.key} failed: ${cell.error.name}: ${cell.error.message}`);
-    if (cell.truncated) {
+    const didNotConverge =
+      ("didNotConverge" in cell && cell.didNotConverge === true) ||
+      cell.error?.name === "DidNotConverge";
+    if (cell.error) {
+      // Honest 30 s non-convergence is a warning, not an acceptance failure (AXV-758).
+      if (didNotConverge) {
+        warnings.push(
+          `cell ${cell.key} did not converge within 30 s at n=${cell.nSamples}`,
+        );
+      } else {
+        reasons.push(`cell ${cell.key} failed: ${cell.error.name}: ${cell.error.message}`);
+      }
+    } else if (didNotConverge) {
+      warnings.push(
+        `cell ${cell.key} did not converge within 30 s at n=${cell.nSamples}; p50 only`,
+      );
+    } else if (cell.truncated) {
       warnings.push(`cell ${cell.key} was truncated at n=${cell.nSamples}; p50 only`);
     } else if (cell.summary) {
       const r = reportable(cell.summary, false);

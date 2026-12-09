@@ -4,6 +4,7 @@ import {
   BULK_BUDGET_FLOOR_MS,
   BULK_DEEP_COMFORT_MS,
   BULK_DEEP_TARGET_N,
+  BULK_NON_CONVERGENCE_MS,
   BULK_SHALLOW_TARGET_N,
   chooseBulkSamplingTier,
   planBulkSampling,
@@ -53,7 +54,7 @@ describe("chooseBulkSamplingTier", () => {
 });
 
 describe("resolveBulkDurationBudget", () => {
-  it("honours an explicit override", () => {
+  it("honours an explicit override below the 30 s stop", () => {
     expect(
       resolveBulkDurationBudget({
         paragraphCount: 10_000,
@@ -63,12 +64,23 @@ describe("resolveBulkDurationBudget", () => {
     ).toBe(12_345);
   });
 
-  it("raises above the 5 s Exp 01 floor for large N", () => {
+  it("clamps an override above the 30 s stop (AXV-758)", () => {
+    expect(
+      resolveBulkDurationBudget({
+        paragraphCount: 10_000,
+        estimatedPassMs: 100,
+        overrideMs: 60_000,
+      }),
+    ).toBe(BULK_NON_CONVERGENCE_MS);
+  });
+
+  it("raises above the 5 s Exp 01 floor for large N but not past 30 s", () => {
     const ms = resolveBulkDurationBudget({
       paragraphCount: 1000,
       estimatedPassMs: null,
     });
     expect(ms).toBeGreaterThan(BULK_BUDGET_FLOOR_MS);
+    expect(ms).toBeLessThanOrEqual(BULK_NON_CONVERGENCE_MS);
   });
 
   it("budgets for deep when the pass is cheap enough to finish in comfort", () => {
@@ -76,13 +88,24 @@ describe("resolveBulkDurationBudget", () => {
     const ms = resolveBulkDurationBudget({ paragraphCount: 10, estimatedPassMs: pass });
     expect(ms).toBeGreaterThanOrEqual(Math.ceil(BULK_DEEP_TARGET_N * pass * 1.15));
     expect(ms).toBeLessThanOrEqual(BULK_DEEP_COMFORT_MS);
+    expect(ms).toBeLessThanOrEqual(BULK_NON_CONVERGENCE_MS);
   });
 
-  it("budgets for shallow when deep would exceed the comfort window", () => {
+  it("budgets for shallow when deep would exceed the comfort window, capped at 30 s", () => {
     const pass = 200; // deep = 500*200*1.15 = 115000 > 60s comfort
     const ms = resolveBulkDurationBudget({ paragraphCount: 100, estimatedPassMs: pass });
-    expect(ms).toBeGreaterThanOrEqual(Math.ceil(BULK_SHALLOW_TARGET_N * pass * 1.15));
+    const shallowNeed = Math.ceil(BULK_SHALLOW_TARGET_N * pass * 1.15);
+    expect(ms).toBe(Math.min(shallowNeed, BULK_NON_CONVERGENCE_MS));
     expect(ms).toBeLessThan(Math.ceil(BULK_DEEP_TARGET_N * pass * 1.15));
+  });
+
+  it("never returns more than BULK_NON_CONVERGENCE_MS for a slow large-N pass", () => {
+    // Smoke of PR #20 saw multi-minute raised budgets; AXV-758 caps at 30 s.
+    const ms = resolveBulkDurationBudget({
+      paragraphCount: 10_000,
+      estimatedPassMs: 33_799,
+    });
+    expect(ms).toBe(BULK_NON_CONVERGENCE_MS);
   });
 });
 

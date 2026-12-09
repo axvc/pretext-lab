@@ -138,6 +138,76 @@ describe("runBench (spec form)", () => {
     );
     expect(order).toEqual(["measure", "after", "measure", "after", "measure", "after"]);
   });
+
+  it("yieldBetweenSamples does not change per-sample timings", async () => {
+    let clock = 0;
+    const result = await runBench(
+      {
+        measure: () => {
+          clock += 10;
+        },
+      },
+      {
+        warmup: 0,
+        iterations: 4,
+        batchSize: 1,
+        maxDurationMs: 5000,
+        sampleCostMs: 1,
+        yieldBetweenSamples: true,
+        now: () => clock,
+      },
+    );
+    expect(result.timings).toEqual([10, 10, 10, 10]);
+  });
+
+  it("maxDurationMs ignores afterSample wall; shouldStopWall still stops", async () => {
+    let clock = 0;
+    const withoutWallStop = await runBench(
+      {
+        measure: () => {
+          clock += 5;
+        },
+        afterSample: () => {
+          clock += 50;
+        },
+      },
+      {
+        warmup: 0,
+        iterations: 20,
+        batchSize: 1,
+        maxDurationMs: 100,
+        sampleCostMs: 5,
+        now: () => clock,
+      },
+    );
+    // 20 × 5 ms timed = 100 ms; afterSample wall is 1000 ms and must not truncate.
+    expect(withoutWallStop.truncated).toBe(false);
+    expect(withoutWallStop.timings).toHaveLength(20);
+
+    clock = 0;
+    const withWallStop = await runBench(
+      {
+        measure: () => {
+          clock += 5;
+        },
+        afterSample: () => {
+          clock += 50;
+        },
+      },
+      {
+        warmup: 0,
+        iterations: 20,
+        batchSize: 1,
+        maxDurationMs: 100,
+        sampleCostMs: 5,
+        now: () => clock,
+        shouldStopWall: () => clock >= 80,
+      },
+    );
+    expect(withWallStop.truncated).toBe(true);
+    expect(withWallStop.timings.length).toBeLessThan(20);
+    expect(withWallStop.timings.length).toBeGreaterThan(0);
+  });
 });
 
 describe("runBench (batched timing)", () => {

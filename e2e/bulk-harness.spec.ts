@@ -54,6 +54,7 @@ test("bulk harness runBulk covers four series × two scenarios at N=10", async (
     expect(cell.batchSize).toBe(1);
     expect(cell.nSamples).toBe(5);
     expect(cell.summary?.n).toBe(5);
+    expect(cell.didNotConverge).toBe(false);
     expect(cell.prepareMs).toBeGreaterThanOrEqual(0);
     expect(cell.layoutMs).toBe(cell.summary?.p50 ?? null);
     expect(cell.cacheState).toBe("cold");

@@ -36,7 +36,14 @@ export async function runBench(
   const maxDurationMs = opts.maxDurationMs ?? BENCH_DEFAULTS.maxDurationMs;
   const allowTruncation = opts.allowTruncation !== false;
   const now = opts.now ?? (() => performance.now());
+  const yieldBetweenSamples = opts.yieldBetweenSamples === true;
   const { onProgress, onBudget } = opts;
+
+  const yieldMacrotask = async (): Promise<void> => {
+    if (!yieldBetweenSamples) return;
+    // setTimeout(0), not queueMicrotask: WebDriver / BiDi need a macrotask gap.
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+  };
 
   let setupMs: number | null = null;
   let truncated = false;
@@ -64,6 +71,7 @@ export async function runBench(
       const elapsed = now() - w0;
       // afterSample is outside the wall sample (e.g. bulk re-layout width restore).
       await spec.afterSample?.();
+      await yieldMacrotask();
       if (n === batchSize) measuredBatchWallMs.push(elapsed);
       warmed += n;
       if (onProgress) {
@@ -85,6 +93,7 @@ export async function runBench(
         }
         measuredBatchWallMs.push(now() - w0);
         await spec.afterSample?.();
+        await yieldMacrotask();
       }
     }
 
@@ -113,11 +122,19 @@ export async function runBench(
       );
     }
 
-    const start = now();
     let lastProgress = -Infinity;
+    // Ordinary duration budget counts timed sample work only. afterSample restore
+    // and yieldBetweenSamples advance wall clock but must not truncate a cell
+    // whose timed samples still fit maxDurationMs (bulk N=100 / AXV-758).
+    let timedAccumMs = 0;
+    const shouldStopWall = opts.shouldStopWall;
 
     for (let i = 0; i < iterations; i++) {
-      if (now() - start > maxDurationMs) {
+      if (timedAccumMs > maxDurationMs) {
+        truncated = true;
+        break;
+      }
+      if (shouldStopWall?.()) {
         truncated = true;
         break;
       }
@@ -125,9 +142,12 @@ export async function runBench(
       for (let j = 0; j < batchSize; j++) {
         sink += Number(await spec.measure()) | 0;
       }
-      timings.push((now() - t0) / batchSize);
+      const batchElapsed = now() - t0;
+      timings.push(batchElapsed / batchSize);
+      timedAccumMs += batchElapsed;
       // Restore / cleanup after the sample timer stops.
       await spec.afterSample?.();
+      await yieldMacrotask();
       const tNow = now();
       if (onProgress && tNow - lastProgress > 100) {
         lastProgress = tNow;

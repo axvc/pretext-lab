@@ -62,7 +62,17 @@ Leftover cleanup matches runner-spawned Chrome via `--user-data-dir=…/pretext-
 
 ## Idle windows
 
-Preflight and each slot re-check an idle gate: load average, AC power, other-process CPU, thermal nominal, and HID idle time (default ≥ 120 s). Ask the machine owner for a quiet window; leave the machine alone; keep it plugged in. Do not open DevTools, do not start other browsers, do not touch the keyboard or mouse during a campaign. `caffeinate -dimsu -w <pid>` is spawned so sleep cannot outlive the runner.
+Preflight and each slot re-check an idle gate before a publishable run. Default rules:
+
+- `loadavg1 < 4`
+- power source is AC
+- other-process CPU below 20% of the machine: sum of `ps` `%cpu` for non-bench processes, divided by host core count
+- thermal nominal (not throttled)
+- HID idle time at least 120 s
+
+Bench process names (node, the browser under test, its driver, `caffeinate`) stay excluded from the CPU sum. System UI and other apps stay included. If host core count is missing or not positive, the gate fails instead of guessing a quieter machine.
+
+Use a quiet window: leave the machine alone and keep it plugged in. Do not open DevTools, do not start other browsers, do not touch the keyboard or mouse during a campaign. `caffeinate -dimsu -w <pid>` is spawned so sleep cannot outlive the runner.
 
 DevTools safety relies on runner-launched sessions only: preflight refuses when a target browser is already running, and the runner never passes DevTools-open flags.
 

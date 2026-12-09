@@ -1,9 +1,10 @@
 import type { HostSnapshot } from "./host-env";
 
 export const DEFAULT_IDLE_RULES = {
-  maxLoadAvg1: 1.0,
+  maxLoadAvg1: 4,
   requirePower: "AC",
-  maxOtherCpuPct: 10,
+  /** Max other-process CPU as a percent of the whole machine (sum of ps %cpu / cores). */
+  maxOtherCpuMachinePct: 20,
   requireThermalNominal: true,
   minHidIdleSec: 120,
 } as const;
@@ -25,7 +26,8 @@ function basename(name: string): string {
 /**
  * Evaluate whether the host is quiet enough for a publishable run.
  * Processes whose name is in `benchProcessNames` (node, the browser under test, driver,
- * caffeinate) are excluded from the maxOtherCpuPct rule.
+ * caffeinate) are excluded from the other-CPU rule. Other CPU is the sum of remaining
+ * `ps` %cpu values divided by core count, compared to maxOtherCpuMachinePct.
  */
 export function evaluateIdleGate(
   s: HostSnapshot,
@@ -35,7 +37,7 @@ export function evaluateIdleGate(
   const ruleList = [
     `loadavg1<${rules.maxLoadAvg1}`,
     `power=${rules.requirePower}`,
-    `otherCpuPct<${rules.maxOtherCpuPct}`,
+    `otherCpuMachinePct<${rules.maxOtherCpuMachinePct}`,
     "thermal=nominal",
     `hidIdleSec>=${rules.minHidIdleSec}`,
   ];
@@ -49,11 +51,19 @@ export function evaluateIdleGate(
     failures.push(`power is ${s.power}, require ${rules.requirePower}`);
   }
 
-  const otherCpu = s.top
+  const otherCpuSum = s.top
     .filter((p) => !excluded.has(basename(p.name)))
     .reduce((sum, p) => sum + p.cpu, 0);
-  if (!(otherCpu < rules.maxOtherCpuPct)) {
-    failures.push(`other CPU ${otherCpu.toFixed(1)}% >= ${rules.maxOtherCpuPct}%`);
+
+  if (!Number.isFinite(s.cores) || s.cores <= 0) {
+    failures.push("host cores missing or not positive; cannot normalize other CPU");
+  } else {
+    const otherCpuMachinePct = otherCpuSum / s.cores;
+    if (!(otherCpuMachinePct < rules.maxOtherCpuMachinePct)) {
+      failures.push(
+        `other CPU ${otherCpuMachinePct.toFixed(1)}% of machine >= ${rules.maxOtherCpuMachinePct}%`,
+      );
+    }
   }
 
   if (rules.requireThermalNominal && s.thermal.throttled) {

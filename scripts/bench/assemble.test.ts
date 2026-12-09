@@ -36,7 +36,13 @@ describe("buildRunRecord", () => {
           driverVersion: "27.0.1",
         },
         devtools: "closed",
-        idleGate: { status: "passed", rules: ["loadavg1<1.0"], failures: [] },
+        idleGate: {
+          status: "passed",
+          rules: ["loadavg1<1.0"],
+          failures: [],
+          otherCpuMachinePct: 1.2,
+          otherCpuProcesses: [{ name: "WindowServer", cpu: 12 }],
+        },
         font: {
           requested: "Inter",
           resolved: true,
@@ -70,6 +76,12 @@ describe("buildRunRecord", () => {
     if (parsed.ok) {
       expect(parsed.value.host.load).toBeDefined();
       expect(parsed.value.canary?.cell).toBe("canvas-5000");
+      expect(parsed.value.host.idleGate).toMatchObject({
+        status: "passed",
+        failures: [],
+        otherCpuMachinePct: 1.2,
+        otherCpuProcesses: [{ name: "WindowServer", cpu: 12 }],
+      });
       expect(parsed.value.host.font).toMatchObject({
         resolved: true,
         source: "self-hosted",
@@ -88,7 +100,13 @@ describe("buildRunRecord", () => {
           machineLabel: "Mac mini M4",
           browser: { name: "Chrome", version: "158.0.0", channel: "stock", headless: false },
           devtools: "closed",
-          idleGate: { status: "failed", rules: ["loadavg1<1.0"], failures: ["loadavg1 2 >= 1"] },
+          idleGate: {
+            status: "failed",
+            rules: ["loadavg1<1.0"],
+            failures: ["loadavg1 2 >= 1"],
+            otherCpuMachinePct: 5,
+            otherCpuProcesses: [{ name: "Helper", cpu: 50 }],
+          },
           font: { requested: "Inter", resolved: true },
           load: {
             before: { loadavg1: 2, power: "AC", thermal: { throttled: false } },
@@ -110,5 +128,60 @@ describe("buildRunRecord", () => {
         notes: "gate failed",
       }),
     ).toThrow(/idle gate/i);
+  });
+
+  it("keeps idle gate failure evidence on kind=smoke records", () => {
+    const record = buildRunRecord({
+      page: pageRecord(),
+      host: {
+        snapshot,
+        machineLabel: "Mac mini M4",
+        browser: { name: "Safari", version: "27.0.1", channel: "stock", headless: false },
+        devtools: "closed",
+        idleGate: {
+          status: "failed",
+          rules: ["otherCpuMachinePct<20"],
+          failures: ["other CPU 32.0% of machine >= 20%"],
+          otherCpuMachinePct: 32,
+          otherCpuProcesses: [
+            { name: "ReportCrashService", cpu: 58.3 },
+            { name: "WindowServer", cpu: 38.6 },
+            { name: "BusyOther", cpu: 120 },
+          ],
+        },
+        font: { requested: "Inter", resolved: true },
+        load: {
+          before: { loadavg1: 3.19, power: "AC", thermal: { throttled: false } },
+          after: { loadavg1: 2.93, power: "AC", thermal: { throttled: false } },
+        },
+      },
+      build: {
+        gitSha: "cccccccccccccccccccccccccccccccccccccccc",
+        gitDirty: false,
+        branch: "main",
+        flags: ["BENCH_INCLUDE_DRAFTS"],
+        builtAt: new Date().toISOString(),
+        outDir: "dist-bench",
+        pretextVersion: "1.0.0",
+        url: "http://127.0.0.1:4321/",
+        prod: true,
+      },
+      kind: "smoke",
+      notes: "gate failed evidence",
+    });
+    const parsed = parseRunRecord(record);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.host.idleGate).toMatchObject({
+        status: "failed",
+        failures: ["other CPU 32.0% of machine >= 20%"],
+        otherCpuMachinePct: 32,
+        otherCpuProcesses: [
+          { name: "ReportCrashService", cpu: 58.3 },
+          { name: "WindowServer", cpu: 38.6 },
+          { name: "BusyOther", cpu: 120 },
+        ],
+      });
+    }
   });
 });

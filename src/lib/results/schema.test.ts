@@ -145,6 +145,21 @@ describe("RunRecord schema", () => {
     expect(parseRunRecord(idle).ok).toBe(false);
   });
 
+  it("accepts idle gate failure evidence fields on non-benchmark records", () => {
+    const record = runRecord({ kind: "smoke" });
+    record.host.idleGate = {
+      status: "failed",
+      rules: ["otherCpuMachinePct<20"],
+      failures: ["other CPU 32.0% of machine >= 20%"],
+      otherCpuMachinePct: 32,
+      otherCpuProcesses: [
+        { name: "ReportCrashService", cpu: 58.3 },
+        { name: "WindowServer", cpu: 38.6 },
+      ],
+    };
+    expect(parseRunRecord(record).ok).toBe(true);
+  });
+
   it("allows kind=smoke in a dev build", () => {
     const smoke = runRecord({ kind: "smoke", build: { gitSha: "ca09ce5", gitDirty: true, branch: "x", buildMode: "dev", pretextVersion: "1.0.0", url: "http://localhost:4321/" } });
     expect(smoke.kind).toBe("smoke");

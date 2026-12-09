@@ -81,7 +81,13 @@ export function buildRunRecord(input: AssembleInput): RunRecord {
       ...(browser.driverVersion ? { driverVersion: browser.driverVersion } : {}),
     },
     devtools,
-    idleGate: { status: idleGate.status, rules: idleGate.rules },
+    idleGate: {
+      status: idleGate.status,
+      rules: idleGate.rules,
+      failures: idleGate.failures,
+      otherCpuMachinePct: idleGate.otherCpuMachinePct,
+      otherCpuProcesses: idleGate.otherCpuProcesses,
+    },
     font: {
       requested: font.requested,
       resolved: font.resolved,

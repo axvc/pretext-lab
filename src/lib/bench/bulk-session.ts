@@ -5,6 +5,7 @@ import {
 } from "./budget";
 import {
   BULK_BATCH_SIZE,
+  BULK_CELL_WALL_CAP_MS,
   BULK_DEEP_TARGET_N,
   BULK_DID_NOT_CONVERGE_ERROR,
   BULK_DID_NOT_CONVERGE_MESSAGE,
@@ -12,6 +13,7 @@ import {
   BULK_SHALLOW_TARGET_N,
   planBulkSampling,
   resolveBulkDurationBudget,
+  type BulkCellStopReason,
   type BulkSamplingTier,
 } from "./bulk-sampling";
 import { BENCH_FONT, BENCH_LINE_HEIGHT_PX } from "./font";
@@ -130,10 +132,16 @@ export type BulkCellResult = {
   nSamples: number;
   truncated: boolean;
   /**
-   * True when the cell stopped under the AXV-758 30 s rule without finishing
-   * its target n. Distinct from ordinary short-budget truncation (smoke).
+   * True when the cell stopped under the AXV-758 / AXV-764 cell limits without
+   * finishing its target n (or overshot the timed 30 s budget on the last
+   * sample). Distinct from ordinary short-budget truncation (smoke).
    */
   didNotConverge: boolean;
+  /**
+   * Which AXV-764 limit stopped the cell. Absent on older records and when the
+   * cell finished inside both limits (or failed for an unrelated error).
+   */
+  stopReason?: BulkCellStopReason;
   summary: BenchSummary | null;
   /** Wall time of all timed samples (ms), sum of per-pass timings. */
   totalTimedMs: number | null;
@@ -193,7 +201,7 @@ export type BulkSessionConfig = {
    */
   preflightMeasuredWallMsByKey?: Record<string, number>;
   /**
-   * Cell keys whose preflight measurement wall already reached 30 s
+   * Cell keys whose preflight measurement wall already reached the wall cap
    * (including establish-only with no pass cost). Soft-pathed when
    * allowTruncation is false. Not set for would-truncate-only budgets.
    */
@@ -296,8 +304,9 @@ function defaultConfig(partial: BulkSessionConfig): Required<
 export type EstimatePassResult = {
   estimatedPassMs: number | null;
   /**
-   * True when estimate stopped early because a single pass or the cell wall
-   * (including afterSample) already met the 30 s non-convergence limit.
+   * True when estimate stopped early because a single timed pass already met
+   * the 30 s timed budget, or the cell wall (including afterSample) already
+   * met the 60 s wall cap.
    */
   abortedForNonConvergence: boolean;
 };
@@ -313,14 +322,36 @@ function medianPositive(walls: readonly number[]): number | null {
 }
 
 /**
- * True when a budget refusal is the AXV-758 30 s rule (record didNotConverge
- * and continue), not an unrelated AXV-757 refuse (unknown cost, or a short
- * smoke budget that cannot fit the requested n).
+ * True when a budget refusal is the AXV-758 / AXV-764 cell-limit rule (record
+ * didNotConverge and continue), not an unrelated AXV-757 refuse (unknown cost,
+ * or a short smoke budget that cannot fit the requested n).
  */
 export function isBulkNonConvergenceBudget(a: CellBudgetAssessment): boolean {
   if (a.sampleMs !== null && a.sampleMs >= BULK_NON_CONVERGENCE_MS) return true;
   if (a.wouldTruncate && a.maxDurationMs >= BULK_NON_CONVERGENCE_MS) return true;
   return false;
+}
+
+/** Classify which AXV-764 limit stopped a cell (prefer wall-cap when both). */
+export function classifyBulkStopReason(input: {
+  wallElapsedMs: number;
+  totalTimedMs: number;
+  truncated: boolean;
+  plannedMaxDurationMs: number;
+  nSamples: number;
+  targetN: number;
+}): BulkCellStopReason | undefined {
+  const hitWallCap = input.wallElapsedMs >= BULK_CELL_WALL_CAP_MS;
+  if (hitWallCap) return "wall-cap";
+
+  const usingFullTimedBudget = input.plannedMaxDurationMs >= BULK_NON_CONVERGENCE_MS;
+  if (!usingFullTimedBudget) return undefined;
+
+  const timedOverBudget = input.totalTimedMs > BULK_NON_CONVERGENCE_MS;
+  const timedStoppedEarly =
+    input.truncated && input.nSamples < input.targetN;
+  if (timedOverBudget || timedStoppedEarly) return "timed-budget";
+  return undefined;
 }
 
 /**
@@ -494,6 +525,7 @@ function didNotConvergeResult(input: {
   samples?: number[];
   summary?: BenchSummary | null;
   truncated?: boolean;
+  stopReason?: BulkCellStopReason;
 }): BulkCellResult {
   const samples = input.samples ?? [];
   const truncated = input.truncated ?? true;
@@ -517,6 +549,7 @@ function didNotConvergeResult(input: {
     nSamples: samples.length,
     truncated,
     didNotConverge: true,
+    ...(input.stopReason ? { stopReason: input.stopReason } : {}),
     summary,
     totalTimedMs,
     perParagraphMs: summary ? summary.p50 / input.paragraphCount : null,
@@ -567,8 +600,9 @@ export type BulkBudgetPreflight = {
    */
   measuredWallMsByKey: Record<string, number>;
   /**
-   * Keys whose preflight measurement wall already reached 30 s (or one pass
-   * was already ≥ 30 s). Not keys that merely would truncate a requested n.
+   * Keys whose preflight measurement wall already reached the wall cap (or one
+   * timed pass was already ≥ 30 s). Not keys that merely would truncate a
+   * requested n.
    */
   nonConvergenceKeys: Set<string>;
 };
@@ -669,7 +703,7 @@ async function measureOneBulkCellBudget(
       after: pass.afterSample,
       abortIfPassExceedsMs: BULK_NON_CONVERGENCE_MS,
       cellWallStart,
-      cellWallLimitMs: BULK_NON_CONVERGENCE_MS,
+      cellWallLimitMs: BULK_CELL_WALL_CAP_MS,
     });
     const measuredWallMs = now() - cellWallStart;
     const estimatedPassMs = estimate.estimatedPassMs;
@@ -685,7 +719,7 @@ async function measureOneBulkCellBudget(
       sampleMs: estimatedPassMs,
     });
     let nonConvergence = false;
-    if (estimate.abortedForNonConvergence || measuredWallMs >= BULK_NON_CONVERGENCE_MS) {
+    if (estimate.abortedForNonConvergence || measuredWallMs >= BULK_CELL_WALL_CAP_MS) {
       nonConvergence = true;
       a.warning =
         (a.warning ? `${a.warning}; ` : "") +
@@ -848,7 +882,11 @@ async function runOneBulkCell(
     const prepareMs = prepared.prepareMs;
     const pass = makeTimedPass(prepared, scenario, widthPx, reLayoutWidthPx);
 
-    const emitNonConvergenceEarly = (tierLabel: string, budget?: CellBudgetAssessment): BulkCellResult => {
+    const emitNonConvergenceEarly = (
+      tierLabel: string,
+      budget?: CellBudgetAssessment,
+      stopReason: BulkCellStopReason = "wall-cap",
+    ): BulkCellResult => {
       const result = didNotConvergeResult({
         key,
         strategy: strategyName,
@@ -858,6 +896,7 @@ async function runOneBulkCell(
         cacheState,
         budget,
         samplingTier: tierLabel,
+        stopReason,
       });
       hooks.onCellState?.(key, {
         kind: "error",
@@ -866,8 +905,8 @@ async function runOneBulkCell(
       return result;
     };
 
-    // Already spent the 30 s window in preflight: do not establish or time again.
-    if (priorWallMs >= BULK_NON_CONVERGENCE_MS || preflightNonConvergence) {
+    // Already spent the wall cap in preflight: do not establish or time again.
+    if (priorWallMs >= BULK_CELL_WALL_CAP_MS || preflightNonConvergence) {
       const plan = planBulkSampling({
         paragraphCount,
         estimatedPassMs: config.sampleCostMsByKey?.[key] ?? null,
@@ -878,17 +917,22 @@ async function runOneBulkCell(
         planTier: plan.tier,
         iterationsOverride: config.iterations,
       });
+      const sampleMs = config.sampleCostMsByKey?.[key] ?? null;
       const budget = assessCellBudget({
         key,
         requestedN: config.iterations ?? plan.targetN,
         maxDurationMs: plan.maxDurationMs,
-        sampleMs: config.sampleCostMsByKey?.[key] ?? null,
+        sampleMs,
       });
       hooks.onBudget?.(budget);
-      return emitNonConvergenceEarly(tierLabel, budget);
+      const stopReason: BulkCellStopReason =
+        sampleMs !== null && sampleMs >= BULK_NON_CONVERGENCE_MS
+          ? "timed-budget"
+          : "wall-cap";
+      return emitNonConvergenceEarly(tierLabel, budget, stopReason);
     }
 
-    // Cell wall for AXV-758: prior preflight measure + establish + estimate + timed loop.
+    // Cell wall for AXV-764: prior preflight measure + establish + estimate + timed loop.
     const localWallStart = now();
     const cellWallElapsed = () => priorWallMs + (now() - localWallStart);
 
@@ -904,9 +948,9 @@ async function runOneBulkCell(
       now,
       after: pass.afterSample,
       abortIfPassExceedsMs: BULK_NON_CONVERGENCE_MS,
-      // Limit remaining cell wall, not a fresh 30 s, when priorWallMs > 0.
+      // Limit remaining cell wall, not a fresh 60 s, when priorWallMs > 0.
       cellWallStart: localWallStart - priorWallMs,
-      cellWallLimitMs: BULK_NON_CONVERGENCE_MS,
+      cellWallLimitMs: BULK_CELL_WALL_CAP_MS,
     });
     const estimatedPassMs = estimate.estimatedPassMs;
 
@@ -935,7 +979,25 @@ async function runOneBulkCell(
       samples?: number[];
       truncated?: boolean;
       budget?: CellBudgetAssessment;
+      stopReason?: BulkCellStopReason;
     }): BulkCellResult => {
+      const samples = input.samples ?? [];
+      const totalTimedMs = samples.reduce((acc, x) => acc + x, 0);
+      const stopReason =
+        input.stopReason ??
+        classifyBulkStopReason({
+          wallElapsedMs: cellWallElapsed(),
+          totalTimedMs,
+          truncated: input.truncated ?? true,
+          plannedMaxDurationMs,
+          nSamples: samples.length,
+          targetN,
+        }) ??
+        (estimatedPassMs !== null && estimatedPassMs >= BULK_NON_CONVERGENCE_MS
+          ? "timed-budget"
+          : cellWallElapsed() >= BULK_CELL_WALL_CAP_MS
+            ? "wall-cap"
+            : "timed-budget");
       const result = didNotConvergeResult({
         key,
         strategy: strategyName,
@@ -947,6 +1009,7 @@ async function runOneBulkCell(
         samplingTier: tierLabel,
         samples: input.samples,
         truncated: input.truncated,
+        stopReason,
       });
       if (result.summary) {
         hooks.onCellState?.(key, {
@@ -965,8 +1028,8 @@ async function runOneBulkCell(
       return result;
     };
 
-    // AXV-758: 30 s rule records didNotConverge and continues. Other AXV-757
-    // refusals (unknown cost, short smoke budget) still throw when disallowed.
+    // AXV-758 / AXV-764: cell-limit rule records didNotConverge and continues.
+    // Other AXV-757 refusals (unknown cost, short smoke budget) still throw.
     if (budget.requiresAllowTruncation && config.allowTruncation === false) {
       if (
         isBulkNonConvergenceBudget(budget) ||
@@ -981,20 +1044,20 @@ async function runOneBulkCell(
       );
     }
 
-    // Estimate already used the 30 s window, or one pass cannot finish inside it.
+    // Estimate already used the wall cap, or one timed pass cannot finish inside 30 s.
     if (
       estimate.abortedForNonConvergence ||
       (estimatedPassMs !== null && estimatedPassMs >= BULK_NON_CONVERGENCE_MS) ||
-      cellWallElapsed() >= BULK_NON_CONVERGENCE_MS
+      cellWallElapsed() >= BULK_CELL_WALL_CAP_MS
     ) {
       return emitNonConvergence({});
     }
 
     // Ordinary timed-loop budget stays the planned duration (e.g. 5 s floor).
-    // Yield and afterSample restore must not spend that budget; the 30 s wall
-    // stop below still includes them so new samples are not started after 30 s.
-    if (cellWallElapsed() >= BULK_NON_CONVERGENCE_MS) {
-      return emitNonConvergence({});
+    // Yield and afterSample restore must not spend that budget; the 60 s wall
+    // stop below still includes them so new samples are not started after the cap.
+    if (cellWallElapsed() >= BULK_CELL_WALL_CAP_MS) {
+      return emitNonConvergence({ stopReason: "wall-cap" });
     }
 
     hooks.onCellState?.(key, { kind: "running", phase: "iter" });
@@ -1014,9 +1077,9 @@ async function runOneBulkCell(
         sampleCostMs: estimatedPassMs ?? undefined,
         cellKey: key,
         now,
-        // Macrotask yield so a 30 s stop can resolve before WebDriver times out.
+        // Macrotask yield so a wall-cap stop can resolve before WebDriver times out.
         yieldBetweenSamples: true,
-        shouldStopWall: () => cellWallElapsed() >= BULK_NON_CONVERGENCE_MS,
+        shouldStopWall: () => cellWallElapsed() >= BULK_CELL_WALL_CAP_MS,
         onProgress: (current, total, phase) => {
           hooks.onCellState?.(key, {
             kind: "running",
@@ -1027,20 +1090,27 @@ async function runOneBulkCell(
       },
     );
 
-    // Cell wall includes estimate, last sample, and its afterSample. Exceeding
-    // 30 s is non-convergence even when the reduced/capped target n finished.
-    const didNotConverge = cellWallElapsed() >= BULK_NON_CONVERGENCE_MS;
+    const totalTimedMs = timings.reduce((acc, x) => acc + x, 0);
+    const stopReason = classifyBulkStopReason({
+      wallElapsedMs: cellWallElapsed(),
+      totalTimedMs,
+      truncated,
+      plannedMaxDurationMs,
+      nSamples: timings.length,
+      targetN,
+    });
+    const didNotConverge = stopReason !== undefined;
 
     if (didNotConverge) {
       return emitNonConvergence({
         samples: timings,
         truncated: truncated || timings.length < targetN,
         budget: loopBudget ?? budget,
+        stopReason,
       });
     }
 
     const summary = summarize(timings);
-    const totalTimedMs = timings.reduce((acc, x) => acc + x, 0);
     const perParagraphMs = summary.p50 / paragraphCount;
     const drift = cellDrift(summary);
     const result: BulkCellResult = {
@@ -1114,8 +1184,8 @@ async function runOneBulkCell(
  * to that cell's timed pass only (re-layout establishes 600px once), then
  * torn down before the next cell. Hard AXV-757 refusals (unknown cost, short
  * smoke budget) abort before that cell's timed samples; caller-supplied costs
- * that hard-refuse are scanned before any cell runs. AXV-758 30 s
- * non-convergence refusals do not abort: those cells record didNotConverge
+ * that hard-refuse are scanned before any cell runs. AXV-758 / AXV-764
+ * cell-limit refusals do not abort: those cells record didNotConverge
  * and other cells continue.
  */
 export async function runBulkSession(
@@ -1225,6 +1295,11 @@ export async function runBulkSession(
                 planTier: plan.tier,
                 iterationsOverride: cfg.iterations,
               });
+              const sampleMs = one.assessment.sampleMs;
+              const stopReason: BulkCellStopReason =
+                sampleMs !== null && sampleMs >= BULK_NON_CONVERGENCE_MS
+                  ? "timed-budget"
+                  : "wall-cap";
               const result = didNotConvergeResult({
                 key,
                 strategy: strategyName,
@@ -1234,6 +1309,7 @@ export async function runBulkSession(
                 cacheState: cfg.cacheState!,
                 budget: one.assessment,
                 samplingTier: tierLabel,
+                stopReason,
               });
               hooks.onCellState?.(key, {
                 kind: "error",
@@ -1328,8 +1404,10 @@ export type BulkPageRunRecord = {
     samples: number[];
     nSamples: number;
     truncated: boolean;
-    /** AXV-758: stopped under the 30 s rule without finishing target n. */
+    /** AXV-758 / AXV-764: stopped under timed 30 s / wall 60 s without finishing target n. */
     didNotConverge: boolean;
+    /** Which limit stopped the cell (absent on older records / clean finish). */
+    stopReason?: BulkCellStopReason;
     summary: BenchSummary | null;
     totalTimedMs: number | null;
     perParagraphMs: number | null;
@@ -1420,6 +1498,7 @@ export function buildBulkPageRunRecord(input: {
       nSamples: cell.nSamples,
       truncated: cell.truncated,
       didNotConverge: cell.didNotConverge,
+      ...(cell.stopReason ? { stopReason: cell.stopReason } : {}),
       summary: cell.summary
         ? policySummary(cell.summary, cell.truncated || cell.didNotConverge)
         : null,

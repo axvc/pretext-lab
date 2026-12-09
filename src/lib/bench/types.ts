@@ -36,13 +36,14 @@ export type BenchOpts = {
   now?: () => number;
   /**
    * After each sample (outside the sample timer), wait one macrotask so the
-   * host event loop can run (WebDriver polling, UI). Bulk sets this so a 30 s
-   * stop can resolve the page script before the driver times out.
+   * host event loop can run (WebDriver polling, UI). Bulk sets this so a
+   * wall-cap stop can resolve the page script before the driver times out.
    */
   yieldBetweenSamples?: boolean;
   /**
-   * Absolute wall-clock stop checked before each timed sample (bulk AXV-758).
-   * Includes time spent in afterSample / yield. Ordinary maxDurationMs does not.
+   * Absolute wall-clock stop checked before each timed sample (bulk AXV-764
+   * 60 s wall cap). Includes time spent in afterSample / yield. Ordinary
+   * maxDurationMs (timed 30 s budget) does not.
    */
   shouldStopWall?: () => boolean;
 };

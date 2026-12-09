@@ -561,3 +561,14 @@ Playwright WebKit headed (macOS) vs Safari headed: +16.9% DOM, +33.3% Canvas. DO
 ### Decision
 
 Publish only real Safari driven by safaridriver. Playwright WebKit on macOS is not allowed as a labelled Safari proxy.
+
+---
+
+## Stage note — Exp 02 pilot AXV-764 (2026-12-09)
+
+Pilot on a real consumer Mac mini M4 (`fa12a3c`, campaign `exp02-matrix-pilot-20261210`, N 1000/5000, warm, R=1, seed 526) showed:
+
+- Canary drift failed Firefox (13.2%, 2699.5 → 3054.5 ms) and Safari (25.9%, 1039.5 → 1308.5 ms); Chrome passed (6.9%). Idle gate passed. End canary had been run on the same page after 16 heavy cells.
+- Re-layout cells hit the old 30 s **wall** with only ~13–14 s of timed samples (Firefox `dom-batched` re-layout N=5000 n=464; Firefox/Chrome `dom-thrashed` re-layout N=1000).
+
+Fix (AXV-764): fresh-page canary bookends; timed budget 30 s + wall cap 60 s with explicit `stopReason`.

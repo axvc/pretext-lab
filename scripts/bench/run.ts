@@ -62,6 +62,10 @@ import {
   snapshotCleanupBaseline,
 } from "./teardown";
 import {
+  openFreshBenchPage,
+  runBulkCanaryBookends,
+} from "./bulk-canary-flow";
+import {
   argvFlags,
   benchPageUrl,
   buildBulkCanaryOpts,
@@ -851,18 +855,10 @@ Bulk smoke:
                 seed,
                 label: `${campaignId}:canary-start`,
               });
-              const canaryStart = await runBulkCanaryPage(handle.browser, canaryOpts);
-              canaryCell = canaryStart.cell;
-              startP50 = canaryStart.p50;
-              canaryBatchWallMs = canaryStart.p50;
-              console.log(
-                `bulk canary start: cell=${canaryStart.cell} p50=${canaryStart.p50.toFixed(3)}ms ` +
-                  `batch=${canaryStart.canaryBatchSize} n=${canaryStart.nSamples}`,
-              );
 
               // Only CLI --sample-cost-ms overrides go to runBulk. Runner estimates
               // are for Node logging / hard refusal; merging them would skip
-              // per-cell preflight, re-layout handoff, and carried 30 s wall.
+              // per-cell preflight, re-layout handoff, and carried wall cap.
               const bulkCostsForRun = bulkSampleCostsForRun(
                 hasExplicitSampleCosts ? sampleCostMsByKey : {},
               );
@@ -882,45 +878,81 @@ Bulk smoke:
                 label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
               });
 
-              // Estimate before any timed samples so the Node run log warns first.
-              // Do not copy these sampleMs values into runBulk.
-              console.log("budget: estimating bulk cells before timing...");
-              const estimates = await estimateBulkPageBudgets(handle.browser, mainOpts);
-              for (const a of estimates) {
-                if (!a.warning) continue;
-                budgetWarnings.push(a.warning);
-                console.warn(`warn: ${a.warning}`);
-              }
-              // AXV-758: 30 s non-convergence is soft (didNotConverge + continue).
-              // Unknown cost / short-budget truncate still refuse like Exp 01 (AXV-757).
-              const hardBulkRefusals = estimates.filter(
-                (a) => a.requiresAllowTruncation && !isBulkNonConvergenceBudget(a),
-              );
-              if (!allowTruncation && hardBulkRefusals.length > 0) {
-                const detail = hardBulkRefusals
-                  .map((a) => a.warning ?? a.key ?? "cell")
-                  .join("; ");
-                throw new Error(`budget preflight refused before timing: ${detail}`);
-              }
-
-              page = await runBulkPage(handle.browser, mainOpts);
-
-              const canaryEnd = await runBulkCanaryPage(handle.browser, {
-                ...canaryOpts,
-                // Keep the same batch size the start canary settled on.
-                canaryBatchSize: canaryStart.canaryBatchSize,
-                label: `${campaignId}:canary-end`,
+              // AXV-764: start and end canaries share an identical fresh-page
+              // prep so end drift measures the machine, not leftover page state
+              // after the matrix (DOM nodes / GC / caches).
+              let settledCanaryBatchSize = canaryOpts.canaryBatchSize;
+              const bookends = await runBulkCanaryBookends({
+                openFresh: async () => {
+                  const freshFont = await openFreshBenchPage(handle!.browser, pageUrl, {
+                    waitForBenchApi,
+                    probeFont,
+                  });
+                  if (!freshFont.resolved) {
+                    throw new Error(
+                      `font-unresolved after fresh canary page load ` +
+                        `(widths=${JSON.stringify(freshFont.widths)})`,
+                    );
+                  }
+                },
+                runStartCanary: async () => {
+                  const canaryStart = await runBulkCanaryPage(handle!.browser, canaryOpts);
+                  settledCanaryBatchSize = canaryStart.canaryBatchSize;
+                  console.log(
+                    `bulk canary start: cell=${canaryStart.cell} p50=${canaryStart.p50.toFixed(3)}ms ` +
+                      `batch=${canaryStart.canaryBatchSize} n=${canaryStart.nSamples}`,
+                  );
+                  return canaryStart;
+                },
+                runMain: async () => {
+                  // Estimate before any timed samples so the Node run log warns first.
+                  // Do not copy these sampleMs values into runBulk.
+                  console.log("budget: estimating bulk cells before timing...");
+                  const estimates = await estimateBulkPageBudgets(handle!.browser, mainOpts);
+                  for (const a of estimates) {
+                    if (!a.warning) continue;
+                    budgetWarnings.push(a.warning);
+                    console.warn(`warn: ${a.warning}`);
+                  }
+                  // AXV-758 / AXV-764: cell-limit non-convergence is soft
+                  // (didNotConverge + continue). Unknown cost / short-budget
+                  // truncate still refuse like Exp 01 (AXV-757).
+                  const hardBulkRefusals = estimates.filter(
+                    (a) => a.requiresAllowTruncation && !isBulkNonConvergenceBudget(a),
+                  );
+                  if (!allowTruncation && hardBulkRefusals.length > 0) {
+                    const detail = hardBulkRefusals
+                      .map((a) => a.warning ?? a.key ?? "cell")
+                      .join("; ");
+                    throw new Error(`budget preflight refused before timing: ${detail}`);
+                  }
+                  return runBulkPage(handle!.browser, mainOpts);
+                },
+                runEndCanary: async () => {
+                  const canaryEnd = await runBulkCanaryPage(handle!.browser, {
+                    ...canaryOpts,
+                    // Keep the same batch size the start canary settled on.
+                    canaryBatchSize: settledCanaryBatchSize,
+                    label: `${campaignId}:canary-end`,
+                  });
+                  console.log(
+                    `bulk canary end: cell=${canaryEnd.cell} p50=${canaryEnd.p50.toFixed(3)}ms ` +
+                      `batch=${canaryEnd.canaryBatchSize}`,
+                  );
+                  return canaryEnd;
+                },
               });
-              if (canaryEnd.cell !== canaryCell) {
+
+              canaryCell = bookends.start.cell;
+              startP50 = bookends.start.p50;
+              canaryBatchWallMs = bookends.start.p50;
+              if (bookends.end.cell !== canaryCell) {
                 throw new Error(
-                  `bulk canary cell mismatch: start ${canaryCell} vs end ${canaryEnd.cell}`,
+                  `bulk canary cell mismatch: start ${canaryCell} vs end ${bookends.end.cell}`,
                 );
               }
-              endP50 = canaryEnd.p50;
-              console.log(
-                `bulk canary end: cell=${canaryEnd.cell} p50=${canaryEnd.p50.toFixed(3)}ms ` +
-                  `batch=${canaryEnd.canaryBatchSize}`,
-              );
+              endP50 = bookends.end.p50;
+              page = bookends.page;
             } else {
               const canaryOpts: RunOptsPage = {
                 strategies: ["canvas"],

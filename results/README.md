@@ -13,7 +13,7 @@ results/
 
 ## Record
 
-A file in `runs/` is a `RunRecord` (schema version 1, `src/lib/results/schema.ts`). It wraps the browser-side `PageRunRecord` from `src/lib/bench/record.ts` in `page` and adds `host` (machine, OS, browser version, DevTools state, idle gate, font), `build` (git SHA, dirty flag, build mode, Pretext version), `canary`, `kind`, `status` and `notes`. Samples are per-batch means in ms; `batchSize` says how many calls each sample averages. `host.font` records the self-hosted Inter face (`requested`, `resolved`, `source`, `version`, `sha256`, probe `widths`); older files with only `requested`/`resolved` still parse.
+A file in `runs/` is a `RunRecord` (schema version 1, `src/lib/results/schema.ts`). It wraps the browser-side `PageRunRecord` from `src/lib/bench/record.ts` in `page` and adds `host` (machine, OS, browser version, DevTools state, idle gate, font), `build` (git SHA, dirty flag, build mode, Pretext version), `canary`, `kind`, `status` and `notes`. Samples are per-batch means in ms; `batchSize` says how many calls each sample averages. `host.font` records the self-hosted Inter face (`requested`, `resolved`, `source`, `version`, `sha256`, probe `widths`); older files with only `requested`/`resolved` still parse. Bulk cells may include optional `stopReason` (`timed-budget` / `wall-cap`, AXV-764); older records without it still pass `results:check`.
 
 - `kind`: `smoke`, `benchmark`, `calibration`, `exploratory`. A `benchmark` record must come from a production build with DevTools closed and a passed idle gate. Only `benchmark` and `calibration` runs can be accepted.
 - `status`: `accepted` or `rejected` in `runs/`. `candidate` exists only in `local/`. Merging the results PR is the acceptance.

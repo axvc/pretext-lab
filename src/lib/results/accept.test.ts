@@ -42,12 +42,15 @@ describe("evaluateAcceptance", () => {
     page.cells[0]!.summary = null;
     page.cells[0]!.samples = [];
     page.cells[0]!.nSamples = 0;
-    page.cells[0]!.error = { name: "DidNotConverge", message: "did not converge within 30 s" };
+    page.cells[0]!.error = {
+      name: "DidNotConverge",
+      message: "did not converge within timed 30 s / wall 60 s",
+    };
     (page.cells[0] as { didNotConverge?: boolean }).didNotConverge = true;
     const result = evaluateAcceptance(runRecord({ page }));
     expect(result.ok).toBe(true);
     expect(result.reasons.join("\n")).not.toContain("failed");
-    expect(result.warnings.join("\n")).toContain("did not converge within 30 s");
+    expect(result.warnings.join("\n")).toContain("did not converge within timed 30 s / wall 60 s");
   });
 
   it("hard-fails kind=benchmark when font.resolved is not true, even with notes", () => {

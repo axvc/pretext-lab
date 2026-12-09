@@ -34,7 +34,7 @@ export function isOnlyOtherCpuFailure(gate: Pick<GateResult, "failures">): boole
   return gate.failures.length > 0 && gate.failures.every((f) => /other CPU/i.test(f));
 }
 
-export type StoredIdleSource = "post-launch" | "settled" | "pre-launch";
+export type StoredIdleSource = "post-launch" | "settled";
 
 export type StoredIdleDecision = {
   gate: GateResult;
@@ -43,17 +43,14 @@ export type StoredIdleDecision = {
 };
 
 /**
- * Pick the stored idle gate after the browser is up.
- * Prefer a passing post-launch / settled sample. If the host was quiet before
- * launch and every post-launch sample fails only on other CPU, keep the
- * pre-launch pass so a Safari launch spike does not reject the slot.
+ * Pick the stored idle gate from post-launch samples only.
+ * Prefer a passing sample (including one that passed after settle). If every
+ * sample fails only on other CPU, store the last failed post-launch result with
+ * its evidence. Never substitute a pre-launch pass.
  */
-export function chooseStoredIdleGate(
-  preLaunch: GateResult,
-  postLaunchSamples: GateResult[],
-): StoredIdleDecision {
+export function chooseStoredIdleGate(postLaunchSamples: GateResult[]): StoredIdleDecision {
   if (postLaunchSamples.length === 0) {
-    return { gate: preLaunch, source: "pre-launch" };
+    throw new Error("chooseStoredIdleGate requires at least one post-launch sample");
   }
 
   for (let i = 0; i < postLaunchSamples.length; i++) {
@@ -67,11 +64,11 @@ export function chooseStoredIdleGate(
     }
   }
 
-  if (preLaunch.status === "passed") {
-    return { gate: preLaunch, source: "pre-launch" };
-  }
-
-  return { gate: postLaunchSamples[postLaunchSamples.length - 1]!, source: "post-launch" };
+  const last = postLaunchSamples[postLaunchSamples.length - 1]!;
+  return {
+    gate: last,
+    source: postLaunchSamples.length === 1 ? "post-launch" : "settled",
+  };
 }
 
 /** Serializable evidence for logs and rejected kind=benchmark slots. */

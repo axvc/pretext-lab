@@ -612,7 +612,6 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
         preLaunchGate = evaluateIdleGate(preLaunchHost, gateNames);
       }
       const slotPreLaunchGate = preLaunchGate;
-      const slotPreLaunchHost = preLaunchHost;
 
       let handle: BrowserHandle | undefined;
       try {
@@ -644,8 +643,8 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
             await handle.browser.setTimeout({ script: deadlineMs });
 
             // Stored idle gate: sample after the page is ready. If the host was quiet
-            // before launch and this sample fails only on other CPU, settle briefly
-            // then keep the pre-launch pass (Safari launch spike).
+            // before launch and this sample fails only on other CPU, settle briefly for
+            // a later post-launch pass (Safari launch spike). Never store pre-launch.
             let beforeHost =
               process.platform === "darwin" ? await collectHostEnv(realExec) : preflight.host;
             const postLaunchSamples: GateResult[] = [evaluateIdleGate(beforeHost, gateNames)];
@@ -663,15 +662,9 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
                 if (settled.status === "passed" || !isOnlyOtherCpuFailure(settled)) break;
               }
             }
-            const stored = chooseStoredIdleGate(slotPreLaunchGate, postLaunchSamples);
+            const stored = chooseStoredIdleGate(postLaunchSamples);
             const beforeGate = stored.gate;
-            if (stored.source === "pre-launch") {
-              beforeHost = slotPreLaunchHost;
-              console.warn(
-                "idle gate: post-launch other-CPU spike after a quiet pre-launch; " +
-                  "storing the pre-launch pass",
-              );
-            } else if (stored.source === "settled") {
+            if (stored.source === "settled" && beforeGate.status === "passed") {
               console.log("idle gate: post-launch sample settled after launch spike");
             }
             if (beforeGate.status === "failed") {

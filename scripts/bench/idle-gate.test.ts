@@ -247,7 +247,7 @@ describe("chooseStoredIdleGate", () => {
   const quiet = evaluateIdleGate(snap(), safariBench);
 
   it("keeps a passing post-launch sample", () => {
-    const decision = chooseStoredIdleGate(quiet, [quiet]);
+    const decision = chooseStoredIdleGate([quiet]);
     expect(decision.source).toBe("post-launch");
     expect(decision.gate.status).toBe("passed");
   });
@@ -288,14 +288,14 @@ describe("chooseStoredIdleGate", () => {
     expect(settled.otherCpuMachinePct).toBeCloseTo(13.2, 1);
     expect(settled.status).toBe("passed");
 
-    const decision = chooseStoredIdleGate(quiet, [spikeOnly, settled]);
+    const decision = chooseStoredIdleGate([spikeOnly, settled]);
     expect(decision.source).toBe("settled");
     expect(decision.gate.status).toBe("passed");
   });
 
-  it("keeps the pre-launch pass when every post-launch sample is only an other-CPU spike", () => {
-    // Safari launch spike after WebKit exclusion: ReportCrashService + WindowServer
-    // + residual other CPU still above 20%, matching the stored-gate false reject.
+  it("stores a failed post-launch gate when settle samples stay other-CPU only", () => {
+    // Quiet pre-launch is irrelevant: post-launch samples that never clear must
+    // leave a failed stored gate with process evidence, not a pre-launch pass.
     const spikeFail = evaluateIdleGate(
       snap({
         loadavg1: 3.19,
@@ -329,10 +329,14 @@ describe("chooseStoredIdleGate", () => {
     expect(stillSpike.status).toBe("failed");
     expect(isOnlyOtherCpuFailure(stillSpike)).toBe(true);
 
-    const decision = chooseStoredIdleGate(quiet, [spikeFail, stillSpike]);
-    expect(decision.source).toBe("pre-launch");
-    expect(decision.gate.status).toBe("passed");
-    expect(decision.gate).toBe(quiet);
+    const decision = chooseStoredIdleGate([spikeFail, stillSpike]);
+    expect(decision.source).toBe("settled");
+    expect(decision.gate.status).toBe("failed");
+    expect(decision.gate).toBe(stillSpike);
+    expect(decision.gate.failures[0]).toContain("other CPU");
+    expect(decision.gate.otherCpuMachinePct).toBe(stillSpike.otherCpuMachinePct);
+    expect(decision.gate.otherCpuProcesses).toEqual(stillSpike.otherCpuProcesses);
+    expect(quiet.status).toBe("passed");
   });
 
   it("still refuses a genuinely busy host after launch", () => {
@@ -349,30 +353,23 @@ describe("chooseStoredIdleGate", () => {
     expect(busy.status).toBe("failed");
     expect(isOnlyOtherCpuFailure(busy)).toBe(true);
 
-    const preBusy = evaluateIdleGate(
-      snap({
-        top: [
-          { name: "WindowServer", cpu: 42 },
-          { name: "Grok Bot", cpu: 25 },
-          { name: "CompileStorm", cpu: 200 },
-        ],
-      }),
-      safariBench,
-    );
-    expect(preBusy.status).toBe("failed");
-
-    const decision = chooseStoredIdleGate(preBusy, [busy]);
+    const decision = chooseStoredIdleGate([busy]);
     expect(decision.source).toBe("post-launch");
     expect(decision.gate.status).toBe("failed");
     expect(decision.gate.failures[0]).toContain("other CPU");
+    expect(decision.gate.otherCpuProcesses.map((p) => p.name)).toEqual([
+      "WindowServer",
+      "Grok Bot",
+      "CompileStorm",
+    ]);
   });
 
-  it("keeps a non-other-CPU post-launch failure even when pre-launch passed", () => {
+  it("keeps a non-other-CPU post-launch failure", () => {
     const battery = evaluateIdleGate(snap({ power: "battery" }), safariBench);
     expect(battery.status).toBe("failed");
     expect(isOnlyOtherCpuFailure(battery)).toBe(false);
 
-    const decision = chooseStoredIdleGate(quiet, [battery]);
+    const decision = chooseStoredIdleGate([battery]);
     expect(decision.source).toBe("post-launch");
     expect(decision.gate.status).toBe("failed");
     expect(decision.gate.failures[0]).toContain("power");

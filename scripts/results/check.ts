@@ -70,7 +70,15 @@ if (isMainModule()) {
     const runs = listRunFiles().map((f) => readRunFile(f)).filter((r) => r.campaignId === values.campaign && r.status === "accepted");
     const verdict = campaignVerdict(runs);
     console.log(`${verdict.ok ? "PASS" : "FAIL"} campaign ${values.campaign}: ${runs.length} accepted runs${verdict.reason ? `, ${verdict.reason}` : ""}`);
-    for (const f of verdict.failing) console.log(`  - ${f.key}: between-run CV ${f.cvPct.toFixed(1)} percent`);
+    for (const f of verdict.failing) {
+      console.log(`  - ${f.browser} ${f.key}: between-run CV ${f.cvPct.toFixed(1)} percent`);
+    }
+    for (const b of verdict.belowResolution) {
+      console.log(`  ~ ${b.browser} ${b.key}: below-resolution${b.reason ? ` (${b.reason})` : ""}`);
+    }
+    for (const e of verdict.excluded) {
+      console.log(`  x ${e.browser} ${e.key}: excluded${e.reason ? ` (${e.reason})` : ""}`);
+    }
     failed ||= !verdict.ok;
   }
   process.exit(failed ? 1 : 0);

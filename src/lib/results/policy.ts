@@ -8,6 +8,18 @@ export const PERCENTILE_POLICY = { p95MinN: 100, p99MinN: 500 } as const;
 export const CANARY_MAX_DRIFT_PCT = 10;
 /** Between-run coefficient of variation of p50, campaign level (AXV-526: within 15 percent). */
 export const CAMPAIGN_MAX_CV_PCT = 15;
+/**
+ * Campaign CV skip: a cell (per browser) whose median of per-run p50s is below
+ * `BELOW_RESOLUTION_FACTOR * timerPrecisionMs` is reported as `below-resolution`
+ * and is not held to the 15 percent CV gate (AXV-763). Same factor idea as
+ * canary / timer-floor reasoning in calibration notes; no separate canary helper existed.
+ */
+export const BELOW_RESOLUTION_FACTOR = 20;
+
+/** Threshold in ms: median per-run p50 below this is below timer resolution for campaign CV. */
+export function belowResolutionThresholdMs(timerPrecisionMs: number): number {
+  return BELOW_RESOLUTION_FACTOR * timerPrecisionMs;
+}
 
 export type Reportable = { p50: boolean; p95: boolean; p99: boolean };
 

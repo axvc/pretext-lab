@@ -52,6 +52,8 @@ pnpm results:compare --campaign exp01-addendum-2026-12
 pnpm results:compare --baseline a.json --baseline b.json --baseline c.json --candidate d.json --candidate e.json --candidate f.json
 ```
 
+Campaign CV (`results:check --campaign` / `results:compare --campaign`) groups cells by `host.browser.name` and cell key. Engines are never pooled. Each browser needs at least three accepted runs. A cell whose median of per-run p50s is below `20 × timerPrecisionMs` (`BELOW_RESOLUTION_FACTOR` in `policy.ts`) is reported as `below-resolution` and skipped for the 15 percent gate. Cells with no summary (for example `didNotConverge`) are reported as `excluded`, not dropped silently. The campaign passes only when every non-excluded, non-below-resolution cell per browser is within 15 percent CV.
+
 Records are never edited or overwritten. A wrong record is rejected in a new entry and explained in the log.
 
 Agent procedure: check, add, log, open a PR on `results/<campaignId>`, never merge.

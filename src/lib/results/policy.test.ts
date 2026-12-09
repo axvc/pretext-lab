@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { canaryDriftPct, policySummary, reportable } from "./policy";
+import {
+  BELOW_RESOLUTION_FACTOR,
+  belowResolutionThresholdMs,
+  canaryDriftPct,
+  policySummary,
+  reportable,
+} from "./policy";
 
 describe("reportable", () => {
   const n = (value: number) => ({ n: value });
@@ -48,5 +54,13 @@ describe("canaryDriftPct", () => {
   it("is symmetric in direction", () => {
     expect(canaryDriftPct({ startP50: 1, endP50: 1.1 })).toBeCloseTo(10);
     expect(canaryDriftPct({ startP50: 1, endP50: 0.9 })).toBeCloseTo(10);
+  });
+});
+
+describe("belowResolutionThresholdMs", () => {
+  it("is BELOW_RESOLUTION_FACTOR times timer precision", () => {
+    expect(BELOW_RESOLUTION_FACTOR).toBe(20);
+    expect(belowResolutionThresholdMs(1)).toBe(20);
+    expect(belowResolutionThresholdMs(0.1)).toBeCloseTo(2);
   });
 });

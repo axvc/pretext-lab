@@ -56,7 +56,7 @@ export type PreflightOpts = {
   machineLabel?: string;
   chromedriver?: string;
   geckodriver?: string;
-  /** Bench process names excluded from maxOtherCpuPct. */
+  /** Bench process names excluded from the other-CPU machine-percent rule. */
   benchProcessNames?: string[];
   /** When true, require BENCH_INCLUDE_DRAFTS in the marker (default true). */
   requireDraftsFlag?: boolean;

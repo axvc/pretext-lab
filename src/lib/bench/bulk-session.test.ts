@@ -1129,9 +1129,9 @@ describe("estimateBulkSessionBudgets", () => {
 });
 
 describe("coarse-timer bulk budget estimate (AXV-760)", () => {
-  function fastStrategy(): BulkStrategy {
+  function fastStrategy(name: BulkStrategyName = "canvas"): BulkStrategy {
     return {
-      name: "canvas",
+      name,
       prepareForTexts: async (texts) => ({
         prepareMs: 0.01,
         measureAll: () => texts.map(() => 1),
@@ -1156,9 +1156,9 @@ describe("coarse-timer bulk budget estimate (AXV-760)", () => {
             teardown: () => {},
           }),
         },
-        "dom-batched": fastStrategy(),
-        "dom-thrashed": fastStrategy(),
-        pretext: fastStrategy(),
+        "dom-batched": fastStrategy("dom-batched"),
+        "dom-thrashed": fastStrategy("dom-thrashed"),
+        pretext: fastStrategy("pretext"),
       } as Record<BulkStrategyName, BulkStrategy>;
 
       const coarseDeps = {
@@ -1201,6 +1201,124 @@ describe("coarse-timer bulk budget estimate (AXV-760)", () => {
       expect(cells[0]!.error).toBeNull();
       expect(cells[0]!.nSamples).toBeGreaterThan(0);
     }
+  });
+
+  it("re-layout coarse-timer burst restores 600px before each next 480 pass", async () => {
+    let t = 1_000;
+    const widths: number[] = [];
+    let attached = 0;
+    const strategies = {
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0.01,
+          measureAll: (widthPx: number) => {
+            widths.push(widthPx);
+            // Real re-layout cost only when narrowing from an established 600.
+            // Skipping restore between burst passes makes later 480 calls cheap
+            // and would under-amortize if the burst timed measure-only without after.
+            if (attached === 600 && widthPx === 480) t += 0.05;
+            else if (widthPx === 600) t += 0.01;
+            else t += 0.001;
+            attached = widthPx;
+            return texts.map(() => widthPx);
+          },
+          teardown: () => {
+            attached = 0;
+          },
+        }),
+      },
+      "dom-batched": fastStrategy("dom-batched"),
+      "dom-thrashed": fastStrategy("dom-thrashed"),
+      pretext: fastStrategy("pretext"),
+    } as Record<BulkStrategyName, BulkStrategy>;
+
+    const assessments = await estimateBulkSessionBudgets(
+      {
+        paragraphCounts: [10],
+        scenarios: ["re-layout"],
+        strategies: ["canvas"],
+        warmup: 2,
+        allowTruncation: false,
+      },
+      {},
+      {
+        strategies,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+        now: () => Math.floor(t),
+      },
+    );
+    expect(assessments[0]!.unknown).toBe(false);
+    expect(assessments[0]!.sampleMs).toBeGreaterThan(0);
+
+    // Drop the initial establish (600). Remaining traffic is estimate passes:
+    // each timed 480 must be followed by a restore 600 (including the last).
+    const afterEstablish = widths.slice(1);
+    expect(afterEstablish.length).toBeGreaterThan(2);
+    for (let i = 0; i < afterEstablish.length; i++) {
+      if (afterEstablish[i] === 480) {
+        expect(afterEstablish[i + 1]).toBe(600);
+      }
+    }
+    const timed480 = afterEstablish.filter((w) => w === 480).length;
+    const restore600 = afterEstablish.filter((w) => w === 600).length;
+    expect(restore600).toBeGreaterThanOrEqual(timed480);
+  });
+
+  it("without CLI sampleCostMsByKey, allowTruncation false still handoffs re-layout prepare", async () => {
+    // Mirrors the Mac runner after the fix: estimate may run separately, but
+    // runBulk must not receive those costs, so per-cell preflight + handoff run.
+    let prepares = 0;
+    let establish600 = 0;
+    const strategies = {
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => {
+          prepares += 1;
+          let width = 0;
+          return {
+            prepareMs: 1,
+            measureAll: (widthPx: number) => {
+              if (width === 0 && widthPx === 600) establish600 += 1;
+              width = widthPx;
+              return texts.map(() => widthPx);
+            },
+            teardown: () => {
+              width = 0;
+            },
+          };
+        },
+      },
+      "dom-batched": fastStrategy("dom-batched"),
+      "dom-thrashed": fastStrategy("dom-thrashed"),
+      pretext: fastStrategy("pretext"),
+    } as Record<BulkStrategyName, BulkStrategy>;
+
+    const cells = await runBulkSession(
+      {
+        paragraphCounts: [4],
+        scenarios: ["re-layout"],
+        strategies: ["canvas"],
+        warmup: 1,
+        iterations: 3,
+        maxDurationMs: 5_000,
+        allowTruncation: false,
+        // No sampleCostMsByKey: per-cell preflight must measure and hand off.
+      },
+      {},
+      {
+        strategies,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+      },
+    );
+    expect(cells).toHaveLength(1);
+    expect(cells[0]!.error).toBeNull();
+    // One prepare for the cell (handoff reuses it for timed pass).
+    expect(prepares).toBe(1);
+    // One establish at 600 for the cell (not a second establish on the timed pass).
+    expect(establish600).toBe(1);
   });
 });
 

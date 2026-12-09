@@ -238,8 +238,24 @@ export function bulkPlanKeys(
 }
 
 /**
+ * Sample costs passed into `runBulk`. Only intentional CLI `--sample-cost-ms`
+ * overrides. Runner estimate results must not be merged in: a present key makes
+ * `runBulkSession` skip per-cell preflight, which drops the re-layout prepared
+ * handoff and the carried 30 s wall.
+ */
+export function bulkSampleCostsForRun(
+  explicitFromCli: Record<string, number>,
+): Record<string, number> | undefined {
+  return Object.keys(explicitFromCli).length > 0 ? { ...explicitFromCli } : undefined;
+}
+
+/**
  * Per-slot script deadline. Bulk cells are capped at 30 s non-convergence,
  * so use that ceiling when maxDurationMs was omitted.
+ *
+ * Bulk mode estimates every cell once in Node before `runBulk`, then
+ * `runBulkSession` estimates again per cell (handoff / 30 s wall). Count both
+ * passes so the WebdriverIO script deadline cannot cut off a legitimate run.
  */
 export function slotDeadlineMs(input: {
   mode: BenchMode;
@@ -247,5 +263,6 @@ export function slotDeadlineMs(input: {
   maxDurationMs: number | undefined;
 }): number {
   const perCell = input.maxDurationMs ?? (input.mode === "bulk" ? 30_000 : 60_000);
-  return input.cellCount * (perCell + 15_000) + 120_000;
+  const estimatePasses = input.mode === "bulk" ? 2 : 1;
+  return input.cellCount * estimatePasses * (perCell + 15_000) + 120_000;
 }

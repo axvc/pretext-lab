@@ -207,5 +207,6 @@ Bulk CLI notes:
 | `--iterations` / `--max-duration-ms` | omitted | Omit so `planBulkSampling` decides; passing either overrides |
 | `--identical` / `--cache-state` | `false` / `cold` | Same semantics as the page harness |
 | `--allow-truncation` | off for benchmark | Required only when you want to proceed with unverified / short budgets |
+| `--sample-cost-ms` | unset | Intentional per-cell overrides only. The runner may estimate up front to log warnings or refuse a hard budget; it does not copy those estimates into `runBulk`, so per-cell preflight, re-layout handoff, and the 30 s wall stay inside the page session. |
 
 Canary for bulk is `canvas-first-render-n{min N}` (start/end p50), not Exp 01 `canvas-5000`. Do not publish numbers from this cloud box or Playwright WebKit.

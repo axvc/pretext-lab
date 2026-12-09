@@ -7,6 +7,7 @@ import {
   buildSingleMainOpts,
   bulkCanaryCellKey,
   bulkPlanKeys,
+  bulkSampleCostsForRun,
   flagPresent,
   parseBenchMode,
   parseBrowsers,
@@ -166,11 +167,52 @@ describe("parsers", () => {
   });
 });
 
+describe("bulkSampleCostsForRun", () => {
+  it("passes only CLI overrides and never merges runner estimates", () => {
+    expect(bulkSampleCostsForRun({})).toBeUndefined();
+    expect(bulkSampleCostsForRun({ "canvas-first-render-n10": 0.5 })).toEqual({
+      "canvas-first-render-n10": 0.5,
+    });
+    // Simulate what the runner must not do: copy estimate sampleMs into the map.
+    const cliOnly = bulkSampleCostsForRun({});
+    const estimates = [
+      { key: "canvas-first-render-n10", sampleMs: 0.4 },
+      { key: "canvas-re-layout-n10", sampleMs: 0.5 },
+    ];
+    const wronglyMerged: Record<string, number> = { ...(cliOnly ?? {}) };
+    for (const a of estimates) {
+      if (a.sampleMs > 0 && wronglyMerged[a.key] === undefined) {
+        wronglyMerged[a.key] = a.sampleMs;
+      }
+    }
+    // Correct path leaves runBulk without sampleCostMsByKey so per-cell preflight runs.
+    expect(cliOnly).toBeUndefined();
+    expect(Object.keys(wronglyMerged).length).toBe(2);
+  });
+
+  it("buildBulkMainOpts omits sampleCostMsByKey when runner has estimates but no CLI costs", () => {
+    const opts = buildBulkMainOpts({
+      paragraphCounts: [10],
+      scenarios: ["first-render", "re-layout"],
+      strategies: ["canvas"],
+      warmup: 5,
+      cooldownMs: 500,
+      allowTruncation: false,
+      sampleCostMsByKey: bulkSampleCostsForRun({}),
+      seed: 1,
+      identical: false,
+      cacheState: "cold",
+      label: "bulk",
+    });
+    expect(opts.sampleCostMsByKey).toBeUndefined();
+  });
+});
+
 describe("slotDeadlineMs", () => {
-  it("uses 30 s ceiling per bulk cell when maxDurationMs is omitted", () => {
+  it("counts two bulk passes (Node estimate + runBulk) when maxDurationMs is omitted", () => {
     const bulk = slotDeadlineMs({ mode: "bulk", cellCount: 8, maxDurationMs: undefined });
     const single = slotDeadlineMs({ mode: "single", cellCount: 12, maxDurationMs: 60_000 });
-    expect(bulk).toBe(8 * (30_000 + 15_000) + 120_000);
+    expect(bulk).toBe(8 * 2 * (30_000 + 15_000) + 120_000);
     expect(single).toBe(12 * (60_000 + 15_000) + 120_000);
   });
 });

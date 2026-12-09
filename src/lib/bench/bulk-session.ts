@@ -419,9 +419,11 @@ async function estimatePassMs(
     return { estimatedPassMs: single, abortedForNonConvergence: false };
   }
 
-  // Coarse-timer rescue: single passes rounded to 0. Time a growing burst of
-  // measure-only calls (restore once after), amortize. Does not change timed
-  // sample definitions (still batchSize 1).
+  // Coarse-timer rescue: single passes rounded to 0. Run a growing burst of the
+  // same (measure; after) shape as runOne so re-layout restores 600px before the
+  // next 600→480 pass. Prefer the mean of positive per-pass measure walls; if
+  // every measure still rounds to 0, amort the full burst wall (measure +
+  // between-pass restore) as a slight overestimate. Timed samples stay batchSize 1.
   let burst = 16;
   while (burst <= BULK_COARSE_ESTIMATE_BURST_MAX) {
     if (cellExceeded()) {
@@ -429,26 +431,49 @@ async function estimatePassMs(
     }
     const t0 = opts.now();
     let completed = 0;
-    for (; completed < burst; completed++) {
-      if (cellExceeded()) break;
+    let positiveMeasureSum = 0;
+    let positiveMeasureCount = 0;
+    let aborted = false;
+    for (let i = 0; i < burst; i++) {
+      if (cellExceeded()) {
+        aborted = true;
+        break;
+      }
+      const m0 = opts.now();
       measure();
-      if (abortAt !== undefined) {
-        // Mid-burst abort check uses elapsed so far as a lower bound on one pass.
-        const soFar = opts.now() - t0;
-        if (completed > 0 && soFar / completed >= abortAt) break;
+      const measureElapsed = opts.now() - m0;
+      completed += 1;
+      if (measureElapsed > 0) {
+        positiveMeasureSum += measureElapsed;
+        positiveMeasureCount += 1;
+      }
+      // Restore outside this pass's measure wall, before the next pass (re-layout).
+      opts.after?.();
+      if (abortAt !== undefined && measureElapsed >= abortAt) {
+        aborted = true;
+        break;
+      }
+      if (cellExceeded()) {
+        aborted = true;
+        break;
       }
     }
-    const elapsed = opts.now() - t0;
-    opts.after?.();
+    const wallElapsed = opts.now() - t0;
     if (completed === 0) {
       return { estimatedPassMs: null, abortedForNonConvergence: true };
     }
-    if (elapsed > 0) {
-      const amortized = elapsed / completed;
+    if (positiveMeasureCount > 0) {
+      const amortized = positiveMeasureSum / positiveMeasureCount;
       return {
         estimatedPassMs: amortized,
-        abortedForNonConvergence:
-          (abortAt !== undefined && amortized >= abortAt) || cellExceeded(),
+        abortedForNonConvergence: aborted || cellExceeded(),
+      };
+    }
+    if (wallElapsed > 0) {
+      const amortized = wallElapsed / completed;
+      return {
+        estimatedPassMs: amortized,
+        abortedForNonConvergence: aborted || cellExceeded(),
       };
     }
     burst *= 2;

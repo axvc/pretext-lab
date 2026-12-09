@@ -63,6 +63,7 @@ import {
   buildSingleMainOpts,
   bulkCanaryCellKey,
   bulkPlanKeys,
+  bulkSampleCostsForRun,
   flagPresent,
   parseBenchMode,
   parseBrowsers,
@@ -764,6 +765,12 @@ Bulk smoke:
               if (start === null) throw new Error(`canary start missing ${canaryCell} p50`);
               startP50 = start;
 
+              // Only CLI --sample-cost-ms overrides go to runBulk. Runner estimates
+              // are for Node logging / hard refusal; merging them would skip
+              // per-cell preflight, re-layout handoff, and carried 30 s wall.
+              const bulkCostsForRun = bulkSampleCostsForRun(
+                hasExplicitSampleCosts ? sampleCostMsByKey : {},
+              );
               const mainOpts = buildBulkMainOpts({
                 paragraphCounts,
                 scenarios: bulkScenarios,
@@ -773,7 +780,7 @@ Bulk smoke:
                 maxDurationMs: bulkMaxDurationMs,
                 cooldownMs,
                 allowTruncation,
-                sampleCostMsByKey: hasExplicitSampleCosts ? sampleCostMsByKey : undefined,
+                sampleCostMsByKey: bulkCostsForRun,
                 seed,
                 identical,
                 cacheState,
@@ -781,7 +788,7 @@ Bulk smoke:
               });
 
               // Estimate before any timed samples so the Node run log warns first.
-              // Bulk also re-checks per cell inside runBulk when allowTruncation is false.
+              // Do not copy these sampleMs values into runBulk.
               console.log("budget: estimating bulk cells before timing...");
               const estimates = await estimateBulkPageBudgets(handle.browser, mainOpts);
               for (const a of estimates) {
@@ -800,22 +807,8 @@ Bulk smoke:
                   .join("; ");
                 throw new Error(`budget preflight refused before timing: ${detail}`);
               }
-              const costsForRun: Record<string, number> = { ...sampleCostMsByKey };
-              for (const a of estimates) {
-                if (
-                  a.key &&
-                  a.sampleMs !== null &&
-                  a.sampleMs > 0 &&
-                  costsForRun[a.key] === undefined
-                ) {
-                  costsForRun[a.key] = a.sampleMs;
-                }
-              }
 
-              page = await runBulkPage(handle.browser, {
-                ...mainOpts,
-                sampleCostMsByKey: costsForRun,
-              });
+              page = await runBulkPage(handle.browser, mainOpts);
 
               const canaryEndPage = await runBulkPage(handle.browser, {
                 ...canaryOpts,

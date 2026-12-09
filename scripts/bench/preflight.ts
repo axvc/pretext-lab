@@ -408,7 +408,13 @@ export async function runPreflight(opts: PreflightOpts): Promise<PreflightResult
     build: null,
     drivers: {},
     browserVersions: {},
-    gate: { status: "passed", rules: [], failures: [] },
+    gate: {
+      status: "passed",
+      rules: [],
+      failures: [],
+      otherCpuMachinePct: null,
+      otherCpuProcesses: [],
+    },
   };
 
   const failures: string[] = [];

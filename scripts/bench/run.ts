@@ -40,7 +40,13 @@ import { createManifest, planCampaign, type Manifest } from "./campaign";
 import { sleep, withDeadline } from "./deadline";
 import { realExec } from "./exec";
 import { collectHostEnv, type HostSnapshot } from "./host-env";
-import { evaluateIdleGate } from "./idle-gate";
+import {
+  chooseStoredIdleGate,
+  evaluateIdleGate,
+  idleGateEvidence,
+  isOnlyOtherCpuFailure,
+  type GateResult,
+} from "./idle-gate";
 import {
   BENCH_PREVIEW_HOST,
   BENCH_PREVIEW_ORIGIN,
@@ -565,10 +571,14 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
         BROWSER_PGREP_NAMES[slot.browser],
       ];
       let gateOk = false;
+      let preLaunchGate: GateResult | undefined;
+      let preLaunchHost: HostSnapshot | undefined;
       const gateDeadline = Date.now() + 10 * 60_000;
       while (Date.now() < gateDeadline) {
         const snap = process.platform === "darwin" ? await collectHostEnv(realExec) : preflight.host;
         const gate = evaluateIdleGate(snap, gateNames);
+        preLaunchGate = gate;
+        preLaunchHost = snap;
         if (gate.status === "passed" || kind === "smoke" || kind === "exploratory") {
           gateOk = true;
           break;
@@ -577,10 +587,31 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
         await sleep(15_000);
       }
       if (!gateOk && (kind === "benchmark" || kind === "calibration")) {
+        if (preLaunchGate) {
+          const evidencePath = path.join(
+            paths(root).local,
+            "idle-gate-failed",
+            `${campaignId}_${slot.browser}_r${slot.repeat}_prelaunch.json`,
+          );
+          writeJson(evidencePath, {
+            phase: "pre-launch",
+            campaignId,
+            browser: slot.browser,
+            repeat: slot.repeat,
+            kind,
+            idleGate: idleGateEvidence(preLaunchGate),
+          });
+          console.error(`idle gate evidence: ${evidencePath}`);
+        }
         console.error("idle gate still failing after 10 minutes; aborting campaign");
         exitCode = 1;
         break;
       }
+      if (!preLaunchGate || !preLaunchHost) {
+        preLaunchHost = process.platform === "darwin" ? await collectHostEnv(realExec) : preflight.host;
+        preLaunchGate = evaluateIdleGate(preLaunchHost, gateNames);
+      }
+      const slotPreLaunchGate = preLaunchGate;
 
       let handle: BrowserHandle | undefined;
       try {
@@ -611,9 +642,37 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
             await waitForBenchApi(handle.browser, 30_000);
             await handle.browser.setTimeout({ script: deadlineMs });
 
-            const beforeHost =
+            // Stored idle gate: sample after the page is ready. If the host was quiet
+            // before launch and this sample fails only on other CPU, settle briefly for
+            // a later post-launch pass (Safari launch spike). Never store pre-launch.
+            let beforeHost =
               process.platform === "darwin" ? await collectHostEnv(realExec) : preflight.host;
-            const beforeGate = evaluateIdleGate(beforeHost, gateNames);
+            const postLaunchSamples: GateResult[] = [evaluateIdleGate(beforeHost, gateNames)];
+            if (
+              slotPreLaunchGate.status === "passed" &&
+              isOnlyOtherCpuFailure(postLaunchSamples[0]!)
+            ) {
+              const settleDeadline = Date.now() + 10_000;
+              while (Date.now() < settleDeadline) {
+                await sleep(2_000);
+                beforeHost =
+                  process.platform === "darwin" ? await collectHostEnv(realExec) : preflight.host;
+                const settled = evaluateIdleGate(beforeHost, gateNames);
+                postLaunchSamples.push(settled);
+                if (settled.status === "passed" || !isOnlyOtherCpuFailure(settled)) break;
+              }
+            }
+            const stored = chooseStoredIdleGate(postLaunchSamples);
+            const beforeGate = stored.gate;
+            if (stored.source === "settled" && beforeGate.status === "passed") {
+              console.log("idle gate: post-launch sample settled after launch spike");
+            }
+            if (beforeGate.status === "failed") {
+              console.warn(
+                `stored idle gate failed (${beforeGate.failures.join("; ")}); ` +
+                  `otherCpuMachinePct=${beforeGate.otherCpuMachinePct ?? "n/a"}`,
+              );
+            }
             const font = await probeFont(handle.browser);
             console.log(
               `font probe: resolved=${font.resolved} widths=${JSON.stringify(font.widths)} ` +
@@ -719,6 +778,25 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
               `allowTruncation=${allowTruncation}`,
               ...budgetWarnings.map((w) => `budget:${w}`),
             ];
+
+            if (beforeGate.status === "failed") {
+              const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");
+              const evidencePath = path.join(
+                paths(root).local,
+                "idle-gate-failed",
+                `${campaignId}_${slot.browser}_r${slot.repeat}_${stamp}.json`,
+              );
+              writeJson(evidencePath, {
+                phase: "stored",
+                campaignId,
+                browser: slot.browser,
+                repeat: slot.repeat,
+                kind,
+                source: stored.source,
+                idleGate: idleGateEvidence(beforeGate),
+              });
+              console.error(`idle gate evidence: ${evidencePath}`);
+            }
 
             const record = buildRunRecord({
               page: page as never,

@@ -9,6 +9,7 @@ import {
   buildBulkPageRunRecord,
   estimateBulkSessionBudgets,
   probeBulkHeights,
+  runBulkCanary,
   runBulkSession,
   BULK_SCENARIOS,
   BULK_STRATEGY_NAMES,
@@ -91,6 +92,7 @@ export function BulkBenchHarness() {
       estimateBulkBudgets: async (opts = {}) => estimateBulkSessionBudgets(toBulkConfig(opts)),
       probeTextWidths: (sample) => probeDomCanvasParity(sample),
       probeBulkHeights: (opts) => probeBulkHeights(opts),
+      runBulkCanary: async (opts = {}) => runBulkCanary(opts),
       runBulk: async (opts, signals) => {
         setStatus("running");
         setLastError(null);

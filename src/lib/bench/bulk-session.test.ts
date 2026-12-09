@@ -9,10 +9,12 @@ import {
 } from "./bulk-sampling";
 import {
   buildBulkPageRunRecord,
+  bulkCanaryCellKey,
   bulkCellKey,
   cellDrift,
   estimateBulkSessionBudgets,
   isBulkNonConvergenceBudget,
+  runBulkCanary,
   runBulkSession,
   samplingTierLabel,
   type BulkCellResult,
@@ -1125,6 +1127,320 @@ describe("estimateBulkSessionBudgets", () => {
       "pretext-first-render-n10",
       "pretext-re-layout-n10",
     ]);
+  });
+});
+
+describe("runBulkCanary (AXV-760)", () => {
+  it("yields p50 > 0 under a 1 ms floor timer where single measureAll rounds to 0", async () => {
+    let t = 1_000;
+    let measureCalls = 0;
+    const strategies = {
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0.01,
+          measureAll: () => {
+            // Sub-ms work: a single pass floors to 0; a batch of 1000 advances the clock.
+            measureCalls += 1;
+            t += 0.05;
+            return texts.map(() => 1);
+          },
+          teardown: () => {},
+        }),
+      },
+      "dom-batched": {
+        name: "dom-batched" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+      "dom-thrashed": {
+        name: "dom-thrashed" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+      pretext: {
+        name: "pretext" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+    } as Record<BulkStrategyName, BulkStrategy>;
+
+    const result = await runBulkCanary(
+      {
+        paragraphCount: 10,
+        canaryBatchSize: 1000,
+        iterations: 20,
+        warmup: 2,
+        seed: 22,
+      },
+      {
+        strategies,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+        now: () => Math.floor(t),
+      },
+    );
+
+    expect(result.p50).toBeGreaterThan(0);
+    expect(result.cell).toBe(bulkCanaryCellKey(10, result.canaryBatchSize));
+    expect(result.canaryBatchSize).toBeGreaterThanOrEqual(1000);
+    // Each canary sample is a batch of measureAll; not batchSize 1 timed cells.
+    expect(measureCalls).toBeGreaterThan(1000);
+  });
+
+  it("grows canaryBatchSize when the initial batch still rounds to 0", async () => {
+    let t = 1_000;
+    const strategies = {
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => {
+            t += 0.002; // needs >500 calls to tick a 1 ms floor
+            return texts.map(() => 1);
+          },
+          teardown: () => {},
+        }),
+      },
+      "dom-batched": {
+        name: "dom-batched" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+      "dom-thrashed": {
+        name: "dom-thrashed" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+      pretext: {
+        name: "pretext" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+    } as Record<BulkStrategyName, BulkStrategy>;
+
+    const result = await runBulkCanary(
+      {
+        paragraphCount: 10,
+        canaryBatchSize: 16, // too small at 0.002 ms/op for a 1 ms floor
+        iterations: 5,
+        warmup: 1,
+      },
+      {
+        strategies,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+        now: () => Math.floor(t),
+      },
+    );
+    expect(result.p50).toBeGreaterThan(0);
+    expect(result.canaryBatchSize).toBeGreaterThan(16);
+  });
+});
+
+describe("coarse-timer bulk budget estimate (AXV-760)", () => {
+  function fastStrategy(name: BulkStrategyName = "canvas"): BulkStrategy {
+    return {
+      name,
+      prepareForTexts: async (texts) => ({
+        prepareMs: 0.01,
+        measureAll: () => texts.map(() => 1),
+        teardown: () => {},
+      }),
+    };
+  }
+
+  it("N=10 and N=100 with allowTruncation false survive a 1 ms floor timer", async () => {
+    for (const n of [10, 100]) {
+      let t = 1_000;
+      // Each measure advances 0.05 ms of "real" work; floor(now) stays flat until a burst.
+      const strategies = {
+        canvas: {
+          name: "canvas" as const,
+          prepareForTexts: async (texts: string[]) => ({
+            prepareMs: 0.01,
+            measureAll: () => {
+              t += 0.05;
+              return texts.map(() => 1);
+            },
+            teardown: () => {},
+          }),
+        },
+        "dom-batched": fastStrategy("dom-batched"),
+        "dom-thrashed": fastStrategy("dom-thrashed"),
+        pretext: fastStrategy("pretext"),
+      } as Record<BulkStrategyName, BulkStrategy>;
+
+      const coarseDeps = {
+        strategies,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+        now: () => Math.floor(t),
+      };
+
+      const assessments = await estimateBulkSessionBudgets(
+        {
+          paragraphCounts: [n],
+          scenarios: ["first-render"],
+          strategies: ["canvas"],
+          warmup: 5,
+          allowTruncation: false,
+        },
+        {},
+        coarseDeps,
+      );
+      expect(assessments).toHaveLength(1);
+      expect(assessments[0]!.unknown).toBe(false);
+      expect(assessments[0]!.sampleMs).toBeGreaterThan(0);
+
+      t = 1_000;
+      const cells = await runBulkSession(
+        {
+          paragraphCounts: [n],
+          scenarios: ["first-render"],
+          strategies: ["canvas"],
+          warmup: 5,
+          iterations: 5,
+          maxDurationMs: 5_000,
+          allowTruncation: false,
+        },
+        {},
+        coarseDeps,
+      );
+      expect(cells).toHaveLength(1);
+      expect(cells[0]!.error).toBeNull();
+      expect(cells[0]!.nSamples).toBeGreaterThan(0);
+    }
+  });
+
+  it("re-layout coarse-timer burst restores 600px before each next 480 pass", async () => {
+    let t = 1_000;
+    const widths: number[] = [];
+    let attached = 0;
+    const strategies = {
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0.01,
+          measureAll: (widthPx: number) => {
+            widths.push(widthPx);
+            // Real re-layout cost only when narrowing from an established 600.
+            // Skipping restore between burst passes makes later 480 calls cheap
+            // and would under-amortize if the burst timed measure-only without after.
+            if (attached === 600 && widthPx === 480) t += 0.05;
+            else if (widthPx === 600) t += 0.01;
+            else t += 0.001;
+            attached = widthPx;
+            return texts.map(() => widthPx);
+          },
+          teardown: () => {
+            attached = 0;
+          },
+        }),
+      },
+      "dom-batched": fastStrategy("dom-batched"),
+      "dom-thrashed": fastStrategy("dom-thrashed"),
+      pretext: fastStrategy("pretext"),
+    } as Record<BulkStrategyName, BulkStrategy>;
+
+    const assessments = await estimateBulkSessionBudgets(
+      {
+        paragraphCounts: [10],
+        scenarios: ["re-layout"],
+        strategies: ["canvas"],
+        warmup: 2,
+        allowTruncation: false,
+      },
+      {},
+      {
+        strategies,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+        now: () => Math.floor(t),
+      },
+    );
+    expect(assessments[0]!.unknown).toBe(false);
+    expect(assessments[0]!.sampleMs).toBeGreaterThan(0);
+
+    // Drop the initial establish (600). Remaining traffic is estimate passes:
+    // each timed 480 must be followed by a restore 600 (including the last).
+    const afterEstablish = widths.slice(1);
+    expect(afterEstablish.length).toBeGreaterThan(2);
+    for (let i = 0; i < afterEstablish.length; i++) {
+      if (afterEstablish[i] === 480) {
+        expect(afterEstablish[i + 1]).toBe(600);
+      }
+    }
+    const timed480 = afterEstablish.filter((w) => w === 480).length;
+    const restore600 = afterEstablish.filter((w) => w === 600).length;
+    expect(restore600).toBeGreaterThanOrEqual(timed480);
+  });
+
+  it("without CLI sampleCostMsByKey, allowTruncation false still handoffs re-layout prepare", async () => {
+    // Mirrors the Mac runner after the fix: estimate may run separately, but
+    // runBulk must not receive those costs, so per-cell preflight + handoff run.
+    let prepares = 0;
+    let establish600 = 0;
+    const strategies = {
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => {
+          prepares += 1;
+          let width = 0;
+          return {
+            prepareMs: 1,
+            measureAll: (widthPx: number) => {
+              if (width === 0 && widthPx === 600) establish600 += 1;
+              width = widthPx;
+              return texts.map(() => widthPx);
+            },
+            teardown: () => {
+              width = 0;
+            },
+          };
+        },
+      },
+      "dom-batched": fastStrategy("dom-batched"),
+      "dom-thrashed": fastStrategy("dom-thrashed"),
+      pretext: fastStrategy("pretext"),
+    } as Record<BulkStrategyName, BulkStrategy>;
+
+    const cells = await runBulkSession(
+      {
+        paragraphCounts: [4],
+        scenarios: ["re-layout"],
+        strategies: ["canvas"],
+        warmup: 1,
+        iterations: 3,
+        maxDurationMs: 5_000,
+        allowTruncation: false,
+        // No sampleCostMsByKey: per-cell preflight must measure and hand off.
+      },
+      {},
+      {
+        strategies,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+      },
+    );
+    expect(cells).toHaveLength(1);
+    expect(cells[0]!.error).toBeNull();
+    // One prepare for the cell (handoff reuses it for timed pass).
+    expect(prepares).toBe(1);
+    // One establish at 600 for the cell (not a second establish on the timed pass).
+    expect(establish600).toBe(1);
   });
 });
 

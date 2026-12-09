@@ -1128,6 +1128,82 @@ describe("estimateBulkSessionBudgets", () => {
   });
 });
 
+describe("coarse-timer bulk budget estimate (AXV-760)", () => {
+  function fastStrategy(): BulkStrategy {
+    return {
+      name: "canvas",
+      prepareForTexts: async (texts) => ({
+        prepareMs: 0.01,
+        measureAll: () => texts.map(() => 1),
+        teardown: () => {},
+      }),
+    };
+  }
+
+  it("N=10 and N=100 with allowTruncation false survive a 1 ms floor timer", async () => {
+    for (const n of [10, 100]) {
+      let t = 1_000;
+      // Each measure advances 0.05 ms of "real" work; floor(now) stays flat until a burst.
+      const strategies = {
+        canvas: {
+          name: "canvas" as const,
+          prepareForTexts: async (texts: string[]) => ({
+            prepareMs: 0.01,
+            measureAll: () => {
+              t += 0.05;
+              return texts.map(() => 1);
+            },
+            teardown: () => {},
+          }),
+        },
+        "dom-batched": fastStrategy(),
+        "dom-thrashed": fastStrategy(),
+        pretext: fastStrategy(),
+      } as Record<BulkStrategyName, BulkStrategy>;
+
+      const coarseDeps = {
+        strategies,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+        now: () => Math.floor(t),
+      };
+
+      const assessments = await estimateBulkSessionBudgets(
+        {
+          paragraphCounts: [n],
+          scenarios: ["first-render"],
+          strategies: ["canvas"],
+          warmup: 5,
+          allowTruncation: false,
+        },
+        {},
+        coarseDeps,
+      );
+      expect(assessments).toHaveLength(1);
+      expect(assessments[0]!.unknown).toBe(false);
+      expect(assessments[0]!.sampleMs).toBeGreaterThan(0);
+
+      t = 1_000;
+      const cells = await runBulkSession(
+        {
+          paragraphCounts: [n],
+          scenarios: ["first-render"],
+          strategies: ["canvas"],
+          warmup: 5,
+          iterations: 5,
+          maxDurationMs: 5_000,
+          allowTruncation: false,
+        },
+        {},
+        coarseDeps,
+      );
+      expect(cells).toHaveLength(1);
+      expect(cells[0]!.error).toBeNull();
+      expect(cells[0]!.nSamples).toBeGreaterThan(0);
+    }
+  });
+});
+
 describe("identical and cacheState", () => {
   it("records warm cacheState on cells and config", async () => {
     const results = await runBulkSession(

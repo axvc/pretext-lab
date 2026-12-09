@@ -324,6 +324,13 @@ export function isBulkNonConvergenceBudget(a: CellBudgetAssessment): boolean {
 }
 
 /**
+ * When every single-pass wall rounds to 0 (Firefox/Safari 1 ms timers at small N),
+ * time a burst of measureAll calls and amortize. Estimate-only; timed samples stay
+ * batchSize 1. Mirrors Exp 01 full-batch warmup for coarse timers (AXV-760).
+ */
+export const BULK_COARSE_ESTIMATE_BURST_MAX = 1024;
+
+/**
  * Estimate one measureAll pass for budgeting (full-batch wall with batchSize 1).
  * `after` runs outside each timed wall sample (re-layout width restore).
  *
@@ -331,6 +338,10 @@ export function isBulkNonConvergenceBudget(a: CellBudgetAssessment): boolean {
  * - a single measure (not including after) is already >= abortIfPassExceedsMs, or
  * - the cell wall from `cellWallStart` (including afterSample) meets cellWallLimitMs.
  * Does not start another pass once the cell wall is already gone.
+ *
+ * When every single-pass wall is non-positive (coarse timer), runs an adaptive
+ * multi-pass burst and returns elapsed/count so allowTruncation:false campaigns
+ * at small N are not refused as "cannot verify sample cost".
  */
 async function estimatePassMs(
   measure: () => void,
@@ -403,10 +414,47 @@ async function estimatePassMs(
     };
   }
 
-  return {
-    estimatedPassMs: medianPositive(walls),
-    abortedForNonConvergence: false,
-  };
+  const single = medianPositive(walls);
+  if (single !== null) {
+    return { estimatedPassMs: single, abortedForNonConvergence: false };
+  }
+
+  // Coarse-timer rescue: single passes rounded to 0. Time a growing burst of
+  // measure-only calls (restore once after), amortize. Does not change timed
+  // sample definitions (still batchSize 1).
+  let burst = 16;
+  while (burst <= BULK_COARSE_ESTIMATE_BURST_MAX) {
+    if (cellExceeded()) {
+      return { estimatedPassMs: null, abortedForNonConvergence: true };
+    }
+    const t0 = opts.now();
+    let completed = 0;
+    for (; completed < burst; completed++) {
+      if (cellExceeded()) break;
+      measure();
+      if (abortAt !== undefined) {
+        // Mid-burst abort check uses elapsed so far as a lower bound on one pass.
+        const soFar = opts.now() - t0;
+        if (completed > 0 && soFar / completed >= abortAt) break;
+      }
+    }
+    const elapsed = opts.now() - t0;
+    opts.after?.();
+    if (completed === 0) {
+      return { estimatedPassMs: null, abortedForNonConvergence: true };
+    }
+    if (elapsed > 0) {
+      const amortized = elapsed / completed;
+      return {
+        estimatedPassMs: amortized,
+        abortedForNonConvergence:
+          (abortAt !== undefined && amortized >= abortAt) || cellExceeded(),
+      };
+    }
+    burst *= 2;
+  }
+
+  return { estimatedPassMs: null, abortedForNonConvergence: false };
 }
 
 function didNotConvergeResult(input: {

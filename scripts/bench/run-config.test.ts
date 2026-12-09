@@ -1,0 +1,176 @@
+import { describe, expect, it } from "vitest";
+import {
+  argvFlags,
+  benchPageUrl,
+  buildBulkCanaryOpts,
+  buildBulkMainOpts,
+  buildSingleMainOpts,
+  bulkCanaryCellKey,
+  bulkPlanKeys,
+  flagPresent,
+  parseBenchMode,
+  parseBrowsers,
+  parseBulkCacheState,
+  parseBulkScenarios,
+  parseBulkStrategies,
+  parseNumberList,
+  singlePlanKeys,
+  slotDeadlineMs,
+} from "./run-config";
+
+describe("parseBenchMode", () => {
+  it("defaults to single", () => {
+    expect(parseBenchMode(undefined)).toBe("single");
+    expect(parseBenchMode("single")).toBe("single");
+  });
+
+  it("accepts bulk", () => {
+    expect(parseBenchMode("bulk")).toBe("bulk");
+  });
+
+  it("rejects unknown modes", () => {
+    expect(() => parseBenchMode("matrix")).toThrow(/unknown --mode/);
+  });
+});
+
+describe("benchPageUrl", () => {
+  it("keeps Exp 01 on /experiments/<id>", () => {
+    expect(benchPageUrl("http://127.0.0.1:4321", "single", "01-single-measurement")).toBe(
+      "http://127.0.0.1:4321/experiments/01-single-measurement",
+    );
+  });
+
+  it("opens the bulk harness at /bench/bulk", () => {
+    expect(benchPageUrl("http://127.0.0.1:4321", "bulk", "ignored")).toBe(
+      "http://127.0.0.1:4321/bench/bulk",
+    );
+  });
+});
+
+describe("Exp 01 plan helpers", () => {
+  it("buildSingleMainOpts keeps historical shape and flags", () => {
+    const opts = buildSingleMainOpts({
+      lengths: [1000, 5000],
+      warmup: 500,
+      iterations: 1000,
+      maxDurationMs: 60_000,
+      cooldownMs: 500,
+      allowTruncation: false,
+      label: "c:chrome:r1",
+    });
+    expect(opts).toEqual({
+      lengths: [1000, 5000],
+      warmup: 500,
+      iterations: 1000,
+      maxDurationMs: 60_000,
+      cooldownMs: 500,
+      allowTruncation: false,
+      label: "c:chrome:r1",
+    });
+  });
+
+  it("singlePlanKeys matches dom/canvas/pretext × lengths", () => {
+    expect(singlePlanKeys([10, 100])).toEqual([
+      "dom-10",
+      "canvas-10",
+      "pretext-10",
+      "dom-100",
+      "canvas-100",
+      "pretext-100",
+    ]);
+  });
+});
+
+describe("bulk plan helpers", () => {
+  it("buildBulkMainOpts omits iterations and maxDurationMs when unset", () => {
+    const opts = buildBulkMainOpts({
+      paragraphCounts: [10, 100],
+      scenarios: ["first-render", "re-layout"],
+      strategies: ["canvas", "pretext"],
+      warmup: 5,
+      cooldownMs: 500,
+      allowTruncation: false,
+      seed: 42,
+      identical: false,
+      cacheState: "cold",
+      label: "c:safari:r1",
+    });
+    expect(opts.iterations).toBeUndefined();
+    expect(opts.maxDurationMs).toBeUndefined();
+    expect(opts.paragraphCounts).toEqual([10, 100]);
+    expect(opts.allowTruncation).toBe(false);
+    expect(opts.strategies).toEqual(["canvas", "pretext"]);
+  });
+
+  it("buildBulkMainOpts passes explicit overrides when set", () => {
+    const opts = buildBulkMainOpts({
+      paragraphCounts: [10],
+      scenarios: ["first-render"],
+      strategies: ["canvas"],
+      warmup: 5,
+      iterations: 20,
+      maxDurationMs: 5_000,
+      cooldownMs: 0,
+      allowTruncation: true,
+      seed: 1,
+      identical: true,
+      cacheState: "warm",
+      label: "smoke",
+    });
+    expect(opts.iterations).toBe(20);
+    expect(opts.maxDurationMs).toBe(5_000);
+    expect(opts.identical).toBe(true);
+    expect(opts.cacheState).toBe("warm");
+  });
+
+  it("buildBulkCanaryOpts uses canvas first-render with allowTruncation true", () => {
+    const opts = buildBulkCanaryOpts({
+      paragraphCount: 10,
+      warmup: 5,
+      cooldownMs: 500,
+      seed: 7,
+      label: "canary",
+    });
+    expect(opts).toMatchObject({
+      paragraphCounts: [10],
+      scenarios: ["first-render"],
+      strategies: ["canvas"],
+      iterations: 50,
+      allowTruncation: true,
+    });
+    expect(bulkCanaryCellKey(10)).toBe("canvas-first-render-n10");
+  });
+
+  it("bulkPlanKeys covers strategy × scenario × N", () => {
+    expect(
+      bulkPlanKeys([10], ["first-render"], ["dom-batched", "canvas"]),
+    ).toEqual(["dom-batched-first-render-n10", "canvas-first-render-n10"]);
+  });
+});
+
+describe("parsers", () => {
+  it("parseBrowsers / parseNumberList / bulk enums", () => {
+    expect(parseBrowsers("safari,chrome")).toEqual(["safari", "chrome"]);
+    expect(parseNumberList("10,100", [1])).toEqual([10, 100]);
+    expect(parseBulkScenarios("re-layout")).toEqual(["re-layout"]);
+    expect(parseBulkStrategies("pretext,canvas")).toEqual(["pretext", "canvas"]);
+    expect(parseBulkCacheState("warm")).toBe("warm");
+    expect(() => parseBulkStrategies("dom")).toThrow(/unknown bulk strategy/);
+  });
+
+  it("argvFlags strips pnpm -- and flagPresent detects options", () => {
+    expect(argvFlags(["--", "--mode", "bulk"])).toEqual(["--mode", "bulk"]);
+    expect(flagPresent(["--mode", "bulk", "--iterations", "20"], "iterations")).toBe(true);
+    expect(flagPresent(["--mode", "bulk"], "iterations")).toBe(false);
+    expect(flagPresent(["--max-duration-ms=5000"], "max-duration-ms")).toBe(true);
+  });
+});
+
+describe("slotDeadlineMs", () => {
+  it("uses 30 s ceiling per bulk cell when maxDurationMs is omitted", () => {
+    const bulk = slotDeadlineMs({ mode: "bulk", cellCount: 8, maxDurationMs: undefined });
+    const single = slotDeadlineMs({ mode: "single", cellCount: 12, maxDurationMs: 60_000 });
+    expect(bulk).toBe(8 * (30_000 + 15_000) + 120_000);
+    expect(single).toBe(12 * (60_000 + 15_000) + 120_000);
+  });
+});

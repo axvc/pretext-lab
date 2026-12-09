@@ -21,6 +21,7 @@ import {
   parseSampleCostMs,
   type CellBudgetAssessment,
 } from "../../src/lib/bench/budget";
+import { isBulkNonConvergenceBudget } from "../../src/lib/bench/bulk-session";
 import { CAMPAIGN_ID_RE, RUN_KINDS, type RunKind } from "../../src/lib/results/schema";
 import { evaluateAcceptance } from "../../src/lib/results/accept";
 import { canaryDriftPct } from "../../src/lib/results/policy";
@@ -54,47 +55,31 @@ import {
   formatCleanupLeftovers,
   snapshotCleanupBaseline,
 } from "./teardown";
-import type { BrowserName } from "./types";
+import {
+  argvFlags,
+  benchPageUrl,
+  buildBulkCanaryOpts,
+  buildBulkMainOpts,
+  buildSingleMainOpts,
+  bulkCanaryCellKey,
+  bulkPlanKeys,
+  flagPresent,
+  parseBenchMode,
+  parseBrowsers,
+  parseBulkCacheState,
+  parseBulkScenarios,
+  parseBulkStrategies,
+  parseNumberList,
+  singlePlanKeys,
+  slotDeadlineMs,
+  type BulkPageOpts,
+  type SinglePageOpts,
+} from "./run-config";
 
 const require = createRequire(import.meta.url);
 const SITE_URL = `${BENCH_PREVIEW_ORIGIN}/`;
 
-type RunOptsPage = {
-  lengths: number[];
-  strategies?: string[];
-  warmup: number;
-  iterations: number;
-  batchSize?: number;
-  maxDurationMs: number;
-  cooldownMs: number;
-  label?: string;
-  allowTruncation?: boolean;
-  sampleCostMsByKey?: Record<string, number>;
-};
-
-const DEFAULT_STRATEGIES = ["dom", "canvas", "pretext"] as const;
-
-const ALL_BROWSERS: BrowserName[] = ["chrome", "firefox", "safari"];
-
-function parseBrowsers(raw: string | undefined): BrowserName[] {
-  if (!raw) return [...ALL_BROWSERS];
-  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
-  for (const p of parts) {
-    if (!ALL_BROWSERS.includes(p as BrowserName)) {
-      throw new Error(`unknown browser ${p}`);
-    }
-  }
-  return parts as BrowserName[];
-}
-
-function parseNumberList(raw: string | undefined, fallback: number[]): number[] {
-  if (!raw) return fallback;
-  return raw.split(",").map((s) => {
-    const n = Number(s.trim());
-    if (!Number.isFinite(n) || n <= 0) throw new Error(`invalid number list entry: ${s}`);
-    return n;
-  });
-}
+type RunOptsPage = SinglePageOpts;
 
 async function waitHttpOk(
   url: string,
@@ -259,6 +244,28 @@ async function runPage(
   return result as Record<string, unknown>;
 }
 
+async function runBulkPage(
+  browser: WebdriverIO.Browser,
+  opts: BulkPageOpts,
+): Promise<Record<string, unknown>> {
+  const result = await browser.execute(async (runOpts: BulkPageOpts) => {
+    const api = window.__bench;
+    if (!api) return { __error: "window.__bench missing" };
+    if (typeof api.runBulk !== "function") {
+      return { __error: "window.__bench.runBulk missing" };
+    }
+    try {
+      return await api.runBulk(runOpts as never);
+    } catch (e: unknown) {
+      return { __error: String(e) };
+    }
+  }, opts);
+  if (result && typeof result === "object" && "__error" in (result as object)) {
+    throw new Error(String((result as { __error: string }).__error));
+  }
+  return result as Record<string, unknown>;
+}
+
 /** Estimate every planned cell before any timed samples; results are logged in Node. */
 async function estimatePageBudgets(
   browser: WebdriverIO.Browser,
@@ -272,6 +279,28 @@ async function estimatePageBudgets(
     }
     try {
       return await api.estimateBudgets(runOpts as never);
+    } catch (e: unknown) {
+      return { __error: String(e) };
+    }
+  }, opts);
+  if (result && typeof result === "object" && "__error" in (result as object)) {
+    throw new Error(String((result as { __error: string }).__error));
+  }
+  return result as CellBudgetAssessment[];
+}
+
+async function estimateBulkPageBudgets(
+  browser: WebdriverIO.Browser,
+  opts: BulkPageOpts,
+): Promise<CellBudgetAssessment[]> {
+  const result = await browser.execute(async (runOpts: BulkPageOpts) => {
+    const api = window.__bench;
+    if (!api) return { __error: "window.__bench missing" };
+    if (typeof api.estimateBulkBudgets !== "function") {
+      return { __error: "window.__bench.estimateBulkBudgets missing" };
+    }
+    try {
+      return await api.estimateBulkBudgets(runOpts as never);
     } catch (e: unknown) {
       return { __error: String(e) };
     }
@@ -307,23 +336,25 @@ function loadSnapshot(s: HostSnapshot) {
   };
 }
 
-/** pnpm passes a literal `--` before script flags; strip it so parseArgs sees options. */
-function argvFlags(): string[] {
-  const args = process.argv.slice(2);
-  return args[0] === "--" ? args.slice(1) : args;
-}
-
 async function main(): Promise<void> {
+  const flags = argvFlags();
   const { values } = parseArgs({
-    args: argvFlags(),
+    args: flags,
     options: {
+      mode: { type: "string", default: "single" },
       experiment: { type: "string", default: "01-single-measurement" },
       browsers: { type: "string" },
       repeats: { type: "string", default: "5" },
       lengths: { type: "string", default: "10,100,1000,5000" },
-      warmup: { type: "string", default: "500" },
-      iterations: { type: "string", default: "1000" },
-      "max-duration-ms": { type: "string", default: "60000" },
+      n: { type: "string" },
+      "paragraph-counts": { type: "string" },
+      scenarios: { type: "string" },
+      strategies: { type: "string" },
+      identical: { type: "boolean", default: false },
+      "cache-state": { type: "string", default: "cold" },
+      warmup: { type: "string" },
+      iterations: { type: "string" },
+      "max-duration-ms": { type: "string" },
       "cooldown-ms": { type: "string", default: "500" },
       "between-runs-ms": { type: "string", default: "30000" },
       "batch-size": { type: "string" },
@@ -343,25 +374,39 @@ async function main(): Promise<void> {
   });
 
   if (values.help) {
-    console.log(`Usage: pnpm bench:run -- --experiment 01-single-measurement --browsers safari,chrome,firefox --campaign <id> ...
+    console.log(`Usage:
+  Exp 01 (default):
+    pnpm bench:run -- --experiment 01-single-measurement --browsers safari,chrome,firefox --campaign <id> ...
+
+  Bulk (Exp 02 harness at /bench/bulk):
+    pnpm bench:run -- --mode bulk --browsers safari,chrome,firefox \\
+      --n 10,100 --scenarios first-render,re-layout --campaign <id> --kind benchmark --seed <n>
 
 Duration budget:
-  --max-duration-ms <n>     Per-cell timed-loop budget (default 60000)
+  --max-duration-ms <n>     Per-cell timed-loop budget (Exp 01 default 60000;
+                            bulk omits this so planBulkSampling decides, capped at 30 s)
   --sample-cost-ms k=ms,... Explicit per-sample costs for planning
-                            (e.g. dom-5000=270,canvas-5000=40). Without this,
-                            the runner estimates in-browser (full-batch warmup)
-                            and logs warnings BEFORE any timed samples.
+                            (e.g. dom-5000=270 or canvas-first-render-n10=0.5).
+                            Without this, the runner estimates in-browser and
+                            logs warnings BEFORE any timed samples.
   --allow-truncation        Proceed when requested n cannot fit, or when the
                             sample cost cannot be verified (coarse timer / no
                             warmup). Required for kind=benchmark/calibration;
                             smoke/exploratory allow truncation by default.
                             Benchmark/calibration abort the slot before timing
                             if any planned cell would truncate or is unverified.
+                            Bulk 30 s non-convergence records didNotConverge
+                            and continues; unknown cost still refuses.
 
 Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
   pnpm bench:run -- --kind smoke --browsers chrome,firefox,safari \\
     --repeats 1 --lengths 1000,5000 --warmup 50 --iterations 50 \\
-    --max-duration-ms 5000 --allow-truncation --campaign smoke-<id>`);
+    --max-duration-ms 5000 --allow-truncation --campaign smoke-<id>
+
+Bulk smoke:
+  pnpm bench:run -- --mode bulk --kind smoke --browsers chrome \\
+    --n 10 --scenarios first-render --strategies canvas,pretext \\
+    --repeats 1 --allow-truncation --campaign smoke-bulk-<id>`);
     process.exit(0);
   }
 
@@ -377,13 +422,17 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
     process.exit(2);
   }
 
+  let mode: ReturnType<typeof parseBenchMode>;
+  try {
+    mode = parseBenchMode(values.mode);
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
+
   const browsers = parseBrowsers(values.browsers);
   const repeats = Number(values.repeats);
   const seed = values.seed !== undefined ? Number(values.seed) : Date.now();
-  const lengths = parseNumberList(values.lengths, [10, 100, 1000, 5000]);
-  const warmup = Number(values.warmup);
-  const iterations = Number(values.iterations);
-  const maxDurationMs = Number(values["max-duration-ms"]);
   const cooldownMs = Number(values["cooldown-ms"]);
   const betweenRunsMs = Number(values["between-runs-ms"]);
   const batchSize = values["batch-size"] !== undefined ? Number(values["batch-size"]) : undefined;
@@ -401,18 +450,55 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
     Boolean(values["allow-truncation"]) || kind === "smoke" || kind === "exploratory";
   const hasExplicitSampleCosts = Object.keys(sampleCostMsByKey).length > 0;
 
+  // Mode-specific defaults. Exp 01 keeps historical CLI defaults. Bulk omits
+  // iterations / maxDurationMs unless the caller sets them so planBulkSampling decides.
+  const warmupDefault = mode === "bulk" ? 5 : 500;
+  const warmup = Number(values.warmup ?? String(warmupDefault));
+  const iterationsExplicit = flagPresent(flags, "iterations");
+  const maxDurationExplicit = flagPresent(flags, "max-duration-ms");
+  const iterations = Number(values.iterations ?? (mode === "bulk" ? "0" : "1000"));
+  const maxDurationMs = Number(values["max-duration-ms"] ?? (mode === "bulk" ? "0" : "60000"));
+  const bulkIterations = mode === "bulk" && iterationsExplicit ? iterations : undefined;
+  const bulkMaxDurationMs = mode === "bulk" && maxDurationExplicit ? maxDurationMs : undefined;
+
+  let lengths: number[] = [];
+  let paragraphCounts: number[] = [];
+  let bulkScenarios = parseBulkScenarios(undefined);
+  let bulkStrategies = parseBulkStrategies(undefined);
+  let identical = false;
+  let cacheState = parseBulkCacheState(undefined);
+
+  try {
+    if (mode === "bulk") {
+      paragraphCounts = parseNumberList(
+        values.n ?? values["paragraph-counts"],
+        [10, 100],
+      );
+      bulkScenarios = parseBulkScenarios(values.scenarios);
+      bulkStrategies = parseBulkStrategies(values.strategies);
+      identical = Boolean(values.identical);
+      cacheState = parseBulkCacheState(values["cache-state"]);
+    } else {
+      lengths = parseNumberList(values.lengths, [10, 100, 1000, 5000]);
+    }
+  } catch (error) {
+    console.error(error instanceof Error ? error.message : String(error));
+    process.exit(2);
+  }
+
   console.log(
-    `seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation}`,
+    `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation}`,
   );
 
   // Static budget preflight when --sample-cost-ms covers planned cells.
-  const planKeys = lengths.flatMap((len) =>
-    DEFAULT_STRATEGIES.map((strategy) => `${strategy}-${len}`),
-  );
+  const planKeys =
+    mode === "bulk"
+      ? bulkPlanKeys(paragraphCounts, bulkScenarios, bulkStrategies)
+      : singlePlanKeys(lengths);
   const planWithCosts = planKeys
     .filter((key) => sampleCostMsByKey[key] !== undefined)
     .map((key) => ({ key, sampleMs: sampleCostMsByKey[key]! }));
-  if (planWithCosts.length > 0) {
+  if (planWithCosts.length > 0 && mode === "single") {
     const assessments = assessPlanBudgets(planWithCosts, iterations, maxDurationMs);
     for (const a of assessments) {
       if (!a.warning) continue;
@@ -424,6 +510,11 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
         process.exit(2);
       }
     }
+  } else if (planWithCosts.length > 0 && mode === "bulk") {
+    // Bulk planned n depends on pass cost; log covered keys only. In-page estimate still runs.
+    console.log(
+      `budget: explicit sample costs for ${planWithCosts.length}/${planKeys.length} bulk cells`,
+    );
   } else {
     console.log(
       allowTruncation
@@ -495,9 +586,9 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
 
   try {
     preview = await startPreview(root);
-    const experimentUrl = `${BENCH_PREVIEW_ORIGIN}/experiments/${experiment}`;
+    const pageUrl = benchPageUrl(BENCH_PREVIEW_ORIGIN, mode, experiment);
     await Promise.race([
-      waitHttpOk(experimentUrl, 30_000, () => preview!.alive()),
+      waitHttpOk(pageUrl, 30_000, () => preview!.alive()),
       preview.exited,
     ]);
 
@@ -509,6 +600,7 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
       throw new Error(`preview build marker mismatch: ${markerCheck.reason}`);
     }
     console.log(`preview ok on ${BENCH_PREVIEW_ORIGIN} (gitSha ${buildMarker.gitSha.slice(0, 7)})`);
+    console.log(`page ${pageUrl}`);
 
     const slots = planCampaign(browsers, repeats, seed);
     const manifest: Manifest = createManifest({
@@ -516,16 +608,29 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
       seed,
       kind,
       config: {
-        experiment,
+        mode,
+        experiment: mode === "bulk" ? "02-bulk-harness" : experiment,
         browsers,
         repeats,
-        lengths,
+        ...(mode === "bulk"
+          ? {
+              paragraphCounts,
+              scenarios: bulkScenarios,
+              strategies: bulkStrategies,
+              identical,
+              cacheState,
+              iterations: bulkIterations ?? null,
+              maxDurationMs: bulkMaxDurationMs ?? null,
+            }
+          : {
+              lengths,
+              iterations,
+              maxDurationMs,
+              batchSize: batchSize ?? null,
+            }),
         warmup,
-        iterations,
-        maxDurationMs,
         cooldownMs,
         betweenRunsMs,
-        batchSize: batchSize ?? null,
         headless,
       },
       slots,
@@ -533,14 +638,22 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
     const campaignPath = path.join(paths(root).local, "campaigns", `${campaignId}.json`);
     writeJson(campaignPath, manifest);
 
-    const cellsEstimate = lengths.length * 3; // dom, canvas, pretext
-    const deadlineMs = cellsEstimate * (maxDurationMs + 15_000) + 120_000;
+    const cellsEstimate =
+      mode === "bulk"
+        ? paragraphCounts.length * bulkScenarios.length * bulkStrategies.length
+        : lengths.length * 3; // dom, canvas, pretext
+    const deadlineMs = slotDeadlineMs({
+      mode,
+      cellCount: cellsEstimate,
+      maxDurationMs: mode === "bulk" ? bulkMaxDurationMs : maxDurationMs,
+    });
 
     const summaryRows: Array<{
       browser: string;
       runId: string;
       dom5000?: number;
       canvas5000?: number;
+      bulkHighlight?: number;
       n: number;
       truncated: boolean;
       canaryDrift?: number;
@@ -607,7 +720,7 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
               }
             }
 
-            await handle.browser.url(experimentUrl);
+            await handle.browser.url(pageUrl);
             await waitForBenchApi(handle.browser, 30_000);
             await handle.browser.setTimeout({ script: deadlineMs });
 
@@ -627,65 +740,157 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
             }
             const beforeDev = (await handle.browser.execute(DEVTOOLS_PROBE_FN)) as DevtoolsProbe;
 
-            const canaryOpts: RunOptsPage = {
-              strategies: ["canvas"],
-              lengths: [5000],
-              warmup: 200,
-              iterations: 50,
-              ...(batchSize !== undefined ? { batchSize } : {}),
-              maxDurationMs,
-              cooldownMs,
-              allowTruncation: true,
-              label: `${campaignId}:canary-start`,
-            };
-            const canaryStartPage = await runPage(handle.browser, canaryOpts);
-            const startP50 = cellP50(canaryStartPage as never, "canvas-5000");
-            if (startP50 === null) throw new Error("canary start missing canvas-5000 p50");
-
-            const mainOpts: RunOptsPage = {
-              lengths,
-              warmup,
-              iterations,
-              ...(batchSize !== undefined ? { batchSize } : {}),
-              maxDurationMs,
-              cooldownMs,
-              allowTruncation,
-              ...(hasExplicitSampleCosts ? { sampleCostMsByKey } : {}),
-              label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
-            };
-
-            // Estimate before any timed samples so the Node run log warns first.
-            console.log("budget: estimating cells before timing...");
-            const estimates = await estimatePageBudgets(handle.browser, mainOpts);
+            const canaryCell =
+              mode === "bulk"
+                ? bulkCanaryCellKey(Math.min(...paragraphCounts))
+                : "canvas-5000";
+            let startP50: number;
+            let endP50: number;
+            let page: Record<string, unknown>;
             const budgetWarnings: string[] = [];
-            for (const a of estimates) {
-              if (!a.warning) continue;
-              budgetWarnings.push(a.warning);
-              console.warn(`warn: ${a.warning}`);
-            }
-            if (!allowTruncation && budgetRequiresAllowTruncation(estimates)) {
-              throw new Error(
-                `budget preflight refused before timing: ${budgetWarnings.join("; ") || "one or more cells cannot fit or cannot be verified"}`,
-              );
-            }
-            const costsForRun: Record<string, number> = { ...sampleCostMsByKey };
-            for (const a of estimates) {
-              if (a.key && a.sampleMs !== null && a.sampleMs > 0 && costsForRun[a.key] === undefined) {
-                costsForRun[a.key] = a.sampleMs;
+
+            if (mode === "bulk") {
+              const canaryN = Math.min(...paragraphCounts);
+              const canaryOpts = buildBulkCanaryOpts({
+                paragraphCount: canaryN,
+                warmup,
+                maxDurationMs: bulkMaxDurationMs,
+                cooldownMs,
+                seed,
+                label: `${campaignId}:canary-start`,
+              });
+              const canaryStartPage = await runBulkPage(handle.browser, canaryOpts);
+              const start = cellP50(canaryStartPage as never, canaryCell);
+              if (start === null) throw new Error(`canary start missing ${canaryCell} p50`);
+              startP50 = start;
+
+              const mainOpts = buildBulkMainOpts({
+                paragraphCounts,
+                scenarios: bulkScenarios,
+                strategies: bulkStrategies,
+                warmup,
+                iterations: bulkIterations,
+                maxDurationMs: bulkMaxDurationMs,
+                cooldownMs,
+                allowTruncation,
+                sampleCostMsByKey: hasExplicitSampleCosts ? sampleCostMsByKey : undefined,
+                seed,
+                identical,
+                cacheState,
+                label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
+              });
+
+              // Estimate before any timed samples so the Node run log warns first.
+              // Bulk also re-checks per cell inside runBulk when allowTruncation is false.
+              console.log("budget: estimating bulk cells before timing...");
+              const estimates = await estimateBulkPageBudgets(handle.browser, mainOpts);
+              for (const a of estimates) {
+                if (!a.warning) continue;
+                budgetWarnings.push(a.warning);
+                console.warn(`warn: ${a.warning}`);
               }
+              // AXV-758: 30 s non-convergence is soft (didNotConverge + continue).
+              // Unknown cost / short-budget truncate still refuse like Exp 01 (AXV-757).
+              const hardBulkRefusals = estimates.filter(
+                (a) => a.requiresAllowTruncation && !isBulkNonConvergenceBudget(a),
+              );
+              if (!allowTruncation && hardBulkRefusals.length > 0) {
+                const detail = hardBulkRefusals
+                  .map((a) => a.warning ?? a.key ?? "cell")
+                  .join("; ");
+                throw new Error(`budget preflight refused before timing: ${detail}`);
+              }
+              const costsForRun: Record<string, number> = { ...sampleCostMsByKey };
+              for (const a of estimates) {
+                if (
+                  a.key &&
+                  a.sampleMs !== null &&
+                  a.sampleMs > 0 &&
+                  costsForRun[a.key] === undefined
+                ) {
+                  costsForRun[a.key] = a.sampleMs;
+                }
+              }
+
+              page = await runBulkPage(handle.browser, {
+                ...mainOpts,
+                sampleCostMsByKey: costsForRun,
+              });
+
+              const canaryEndPage = await runBulkPage(handle.browser, {
+                ...canaryOpts,
+                label: `${campaignId}:canary-end`,
+              });
+              const end = cellP50(canaryEndPage as never, canaryCell);
+              if (end === null) throw new Error(`canary end missing ${canaryCell} p50`);
+              endP50 = end;
+            } else {
+              const canaryOpts: RunOptsPage = {
+                strategies: ["canvas"],
+                lengths: [5000],
+                warmup: 200,
+                iterations: 50,
+                ...(batchSize !== undefined ? { batchSize } : {}),
+                maxDurationMs,
+                cooldownMs,
+                allowTruncation: true,
+                label: `${campaignId}:canary-start`,
+              };
+              const canaryStartPage = await runPage(handle.browser, canaryOpts);
+              const start = cellP50(canaryStartPage as never, "canvas-5000");
+              if (start === null) throw new Error("canary start missing canvas-5000 p50");
+              startP50 = start;
+
+              const mainOpts = buildSingleMainOpts({
+                lengths,
+                warmup,
+                iterations,
+                batchSize,
+                maxDurationMs,
+                cooldownMs,
+                allowTruncation,
+                sampleCostMsByKey: hasExplicitSampleCosts ? sampleCostMsByKey : undefined,
+                label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
+              });
+
+              // Estimate before any timed samples so the Node run log warns first.
+              console.log("budget: estimating cells before timing...");
+              const estimates = await estimatePageBudgets(handle.browser, mainOpts);
+              for (const a of estimates) {
+                if (!a.warning) continue;
+                budgetWarnings.push(a.warning);
+                console.warn(`warn: ${a.warning}`);
+              }
+              if (!allowTruncation && budgetRequiresAllowTruncation(estimates)) {
+                throw new Error(
+                  `budget preflight refused before timing: ${budgetWarnings.join("; ") || "one or more cells cannot fit or cannot be verified"}`,
+                );
+              }
+              const costsForRun: Record<string, number> = { ...sampleCostMsByKey };
+              for (const a of estimates) {
+                if (
+                  a.key &&
+                  a.sampleMs !== null &&
+                  a.sampleMs > 0 &&
+                  costsForRun[a.key] === undefined
+                ) {
+                  costsForRun[a.key] = a.sampleMs;
+                }
+              }
+
+              page = await runPage(handle.browser, {
+                ...mainOpts,
+                sampleCostMsByKey: costsForRun,
+              });
+
+              const canaryEndPage = await runPage(handle.browser, {
+                ...canaryOpts,
+                label: `${campaignId}:canary-end`,
+              });
+              const end = cellP50(canaryEndPage as never, "canvas-5000");
+              if (end === null) throw new Error("canary end missing canvas-5000 p50");
+              endP50 = end;
             }
-
-            const page = await runPage(handle.browser, {
-              ...mainOpts,
-              sampleCostMsByKey: costsForRun,
-            });
-
-            const canaryEndPage = await runPage(handle.browser, {
-              ...canaryOpts,
-              label: `${campaignId}:canary-end`,
-            });
-            const endP50 = cellP50(canaryEndPage as never, "canvas-5000");
-            if (endP50 === null) throw new Error("canary end missing canvas-5000 p50");
 
             const afterDev = (await handle.browser.execute(DEVTOOLS_PROBE_FN)) as DevtoolsProbe;
             const afterHost =
@@ -711,6 +916,7 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
             const devtools = evaluateDevtools(beforeDev, afterDev, browserPreexisted);
 
             const notesParts = [
+              `mode=${mode}`,
               `windowSize=1280x900`,
               `devtoolsHeuristic=outer-inner delta; closed only when stable and no pre-existing browser`,
               `slot=${slot.browser}#${slot.repeat}`,
@@ -722,7 +928,7 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
 
             const record = buildRunRecord({
               page: page as never,
-              canary: { cell: "canvas-5000", startP50, endP50 },
+              canary: { cell: canaryCell, startP50, endP50 },
               host: {
                 snapshot: beforeHost,
                 machineLabel,
@@ -771,11 +977,16 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
             const pageCells = record.page.cells;
             const n = pageCells.reduce((m, c) => Math.max(m, c.nSamples), 0);
             const truncated = pageCells.some((c) => c.truncated);
+            const bulkHighlightKey =
+              mode === "bulk" ? bulkCanaryCellKey(Math.min(...paragraphCounts)) : null;
             summaryRows.push({
               browser: slot.browser,
               runId: record.runId,
               dom5000: cellP50(record.page, "dom-5000") ?? undefined,
               canvas5000: cellP50(record.page, "canvas-5000") ?? undefined,
+              bulkHighlight: bulkHighlightKey
+                ? (cellP50(record.page, bulkHighlightKey) ?? undefined)
+                : undefined,
               n,
               truncated,
               canaryDrift: Number(canaryDriftPct(record.canary!).toFixed(2)),
@@ -828,22 +1039,41 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
     await Promise.race([runSlots(), preview.exited]);
 
     console.log("\n=== campaign summary ===");
-    console.log(
-      "browser\trunId\tdom5000_p50\tcanvas5000_p50\tn\ttruncated\tcanaryDrift%\tstatus",
-    );
-    for (const row of summaryRows) {
+    if (mode === "bulk") {
       console.log(
-        [
-          row.browser,
-          row.runId,
-          row.dom5000?.toFixed(3) ?? "-",
-          row.canvas5000?.toFixed(3) ?? "-",
-          row.n,
-          row.truncated,
-          row.canaryDrift ?? "-",
-          row.status,
-        ].join("\t"),
+        "browser\trunId\tbulk_canary_p50\tn\ttruncated\tcanaryDrift%\tstatus",
       );
+      for (const row of summaryRows) {
+        console.log(
+          [
+            row.browser,
+            row.runId,
+            row.bulkHighlight?.toFixed(3) ?? "-",
+            row.n,
+            row.truncated,
+            row.canaryDrift ?? "-",
+            row.status,
+          ].join("\t"),
+        );
+      }
+    } else {
+      console.log(
+        "browser\trunId\tdom5000_p50\tcanvas5000_p50\tn\ttruncated\tcanaryDrift%\tstatus",
+      );
+      for (const row of summaryRows) {
+        console.log(
+          [
+            row.browser,
+            row.runId,
+            row.dom5000?.toFixed(3) ?? "-",
+            row.canvas5000?.toFixed(3) ?? "-",
+            row.n,
+            row.truncated,
+            row.canaryDrift ?? "-",
+            row.status,
+          ].join("\t"),
+        );
+      }
     }
 
     // Baseline ignores processes that were already running; the probe itself only

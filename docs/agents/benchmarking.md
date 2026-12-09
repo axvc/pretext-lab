@@ -179,3 +179,33 @@ Each cell reports `n` (`nSamples` / `summary.n`), `prepareMs`, `layoutMs` (alias
 ### Automation
 
 Internal page: `/bench/bulk`. Drive with `window.__bench.runBulk({ paragraphCounts, scenarios, strategies, identical, cacheState, ... })` or `?auto=1&mode=bulk&n=10&scenarios=first-render,re-layout&identical=1&cacheState=warm&...`. Budget preflight: `estimateBudgets` / `estimateBulkBudgets` (bulk cell keys). Exp 01 `window.__bench.run` is unchanged.
+
+### Mac runner bulk mode (`pnpm bench:run -- --mode bulk`)
+
+Exp 01 stays the default (`--mode single`, opens `/experiments/01-single-measurement`, same flags and record shape). Bulk mode opens `/bench/bulk`, calls `window.__bench.runBulk`, and writes the same Zod run-record wrapper into `results/local/` (bulk series, `prepareMs`, `didNotConverge`, scenarios). Benchmark campaigns still refuse failed idle gate, dirty tree, DevTools not confirmed closed, and unresolved font. They pass `allowTruncation: false` (smoke / exploratory still allow truncation by default).
+
+```bash
+pnpm bench:build
+pnpm bench:drivers
+pnpm bench:preflight -- --kind benchmark --browsers chrome,firefox,safari
+pnpm bench:run -- --mode bulk --browsers safari,chrome,firefox \
+  --n 10,100 --scenarios first-render,re-layout \
+  --campaign <campaign-id> --kind benchmark --seed <n>
+# inspect results/local/<runId>.json
+pnpm results:check results/local/<runId>.json
+```
+
+Bulk CLI notes:
+
+| Flag | Bulk default | Notes |
+| --- | --- | --- |
+| `--mode bulk` | (required for bulk) | Opens `/bench/bulk` |
+| `--n` / `--paragraph-counts` | `10,100` | Distinct fixture N values |
+| `--scenarios` | `first-render,re-layout` | |
+| `--strategies` | all four bulk series | `dom-batched,dom-thrashed,canvas,pretext` |
+| `--warmup` | `5` | |
+| `--iterations` / `--max-duration-ms` | omitted | Omit so `planBulkSampling` decides; passing either overrides |
+| `--identical` / `--cache-state` | `false` / `cold` | Same semantics as the page harness |
+| `--allow-truncation` | off for benchmark | Required only when you want to proceed with unverified / short budgets |
+
+Canary for bulk is `canvas-first-render-n{min N}` (start/end p50), not Exp 01 `canvas-5000`. Do not publish numbers from this cloud box or Playwright WebKit.

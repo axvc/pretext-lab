@@ -1434,6 +1434,130 @@ export function buildBulkPageRunRecord(input: {
   };
 }
 
+/**
+ * Bulk canary only (Mac runner). Timed bulk cells stay batchSize 1 (AXV-522).
+ * The canary times a wall of many measureAll calls so start/end p50 stay >0 on
+ * Firefox/Safari 1 ms timers and Chrome ~0.1 ms timers, where a single
+ * canvas-first-render-n10 sample rounds to 0.
+ */
+export const BULK_CANARY_DEFAULT_BATCH_SIZE = 1000;
+export const BULK_CANARY_DEFAULT_ITERATIONS = 50;
+export const BULK_CANARY_DEFAULT_WARMUP = 5;
+export const BULK_CANARY_MAX_BATCH_SIZE = 16_000;
+
+export type BulkCanaryOpts = {
+  paragraphCount?: number;
+  /** measureAll calls per canary sample. Default 1000. Not used for timed bulk cells. */
+  canaryBatchSize?: number;
+  iterations?: number;
+  warmup?: number;
+  seed?: number;
+  vocabularySize?: number;
+  font?: string;
+  widthPx?: number;
+  label?: string;
+};
+
+export type BulkCanaryResult = {
+  /** e.g. canvas-first-render-n10-canaryx1000 */
+  cell: string;
+  /**
+   * Median wall ms of one canary batch (canaryBatchSize × measureAll).
+   * Not amortized; must be >0 for CanarySchema.
+   */
+  p50: number;
+  canaryBatchSize: number;
+  paragraphCount: number;
+  samples: number[];
+  nSamples: number;
+  label: string | null;
+};
+
+export function bulkCanaryCellKey(paragraphCount: number, canaryBatchSize: number): string {
+  return `canvas-first-render-n${paragraphCount}-canaryx${canaryBatchSize}`;
+}
+
+/**
+ * Measure a positive canary p50 for bulk campaigns. Uses canvas first-render only.
+ * Grows canaryBatchSize when every batch wall rounds to 0 on a coarse timer.
+ */
+export async function runBulkCanary(
+  opts: BulkCanaryOpts = {},
+  deps: BulkSessionDeps = {},
+): Promise<BulkCanaryResult> {
+  const strategies = deps.strategies ?? bulkStrategyMap;
+  const fonts = deps.waitForFonts ?? waitForFonts;
+  const now = deps.now ?? (() => performance.now());
+  const paragraphCount = opts.paragraphCount ?? 10;
+  const iterations = opts.iterations ?? BULK_CANARY_DEFAULT_ITERATIONS;
+  const warmup = opts.warmup ?? BULK_CANARY_DEFAULT_WARMUP;
+  const seed = opts.seed ?? BULK_FIXTURE_DEFAULTS.seed;
+  const font = opts.font ?? BENCH_FONT;
+  const widthPx = opts.widthPx ?? 600;
+  const vocabularySize =
+    opts.vocabularySize ?? heapsVocabularySize(paragraphCount, BULK_FIXTURE_DEFAULTS.meanChars);
+
+  await fonts();
+  applyBulkCacheState("canvas", "cold");
+  const texts = bulkFixture(paragraphCount, {
+    seed,
+    vocabularySize,
+    identical: false,
+  });
+  const prepared = await strategies.canvas.prepareForTexts(texts, {
+    font,
+    scenario: "first-render",
+  });
+
+  try {
+    let canaryBatchSize = Math.max(1, opts.canaryBatchSize ?? BULK_CANARY_DEFAULT_BATCH_SIZE);
+
+    const timeOneBatch = (batch: number): number => {
+      const t0 = now();
+      for (let j = 0; j < batch; j++) {
+        prepared.measureAll(widthPx);
+      }
+      return now() - t0;
+    };
+
+    // Warmup (discarded).
+    for (let i = 0; i < Math.max(1, warmup); i++) {
+      timeOneBatch(canaryBatchSize);
+    }
+
+    while (canaryBatchSize <= BULK_CANARY_MAX_BATCH_SIZE) {
+      const samples: number[] = [];
+      for (let i = 0; i < iterations; i++) {
+        samples.push(timeOneBatch(canaryBatchSize));
+      }
+      const summary = summarize(samples);
+      if (summary.p50 > 0) {
+        return {
+          cell: bulkCanaryCellKey(paragraphCount, canaryBatchSize),
+          p50: summary.p50,
+          canaryBatchSize,
+          paragraphCount,
+          samples,
+          nSamples: samples.length,
+          label: opts.label ?? null,
+        };
+      }
+      canaryBatchSize *= 2;
+      // Re-warm at the larger batch so the next loop is not cold.
+      for (let i = 0; i < Math.max(1, warmup); i++) {
+        timeOneBatch(canaryBatchSize);
+      }
+    }
+
+    throw new Error(
+      `bulk canary: could not measure a positive batch wall for canvas-first-render-n${paragraphCount} ` +
+        `(tried canaryBatchSize up to ${BULK_CANARY_MAX_BATCH_SIZE}; coarse timer?)`,
+    );
+  } finally {
+    prepared.teardown?.();
+  }
+}
+
 export { BULK_STRATEGY_NAMES, BULK_SCENARIOS };
 
 export type BulkHeightProbeRow = {

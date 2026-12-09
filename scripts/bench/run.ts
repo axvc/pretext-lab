@@ -61,7 +61,6 @@ import {
   buildBulkCanaryOpts,
   buildBulkMainOpts,
   buildSingleMainOpts,
-  bulkCanaryCellKey,
   bulkPlanKeys,
   bulkSampleCostsForRun,
   flagPresent,
@@ -265,6 +264,42 @@ async function runBulkPage(
     throw new Error(String((result as { __error: string }).__error));
   }
   return result as Record<string, unknown>;
+}
+
+type BulkCanaryPageResult = {
+  cell: string;
+  p50: number;
+  canaryBatchSize: number;
+  paragraphCount: number;
+  nSamples: number;
+};
+
+async function runBulkCanaryPage(
+  browser: WebdriverIO.Browser,
+  opts: ReturnType<typeof buildBulkCanaryOpts>,
+): Promise<BulkCanaryPageResult> {
+  const result = await browser.execute(async (runOpts: typeof opts) => {
+    const api = window.__bench;
+    if (!api) return { __error: "window.__bench missing" };
+    if (typeof api.runBulkCanary !== "function") {
+      return { __error: "window.__bench.runBulkCanary missing" };
+    }
+    try {
+      return await api.runBulkCanary(runOpts as never);
+    } catch (e: unknown) {
+      return { __error: String(e) };
+    }
+  }, opts);
+  if (result && typeof result === "object" && "__error" in (result as object)) {
+    throw new Error(String((result as { __error: string }).__error));
+  }
+  const canary = result as BulkCanaryPageResult;
+  if (!(canary.p50 > 0)) {
+    throw new Error(
+      `bulk canary p50 must be >0 (got ${canary.p50}); cell=${canary.cell} batch=${canary.canaryBatchSize}`,
+    );
+  }
+  return canary;
 }
 
 /** Estimate every planned cell before any timed samples; results are logged in Node. */
@@ -741,29 +776,30 @@ Bulk smoke:
             }
             const beforeDev = (await handle.browser.execute(DEVTOOLS_PROBE_FN)) as DevtoolsProbe;
 
-            const canaryCell =
-              mode === "bulk"
-                ? bulkCanaryCellKey(Math.min(...paragraphCounts))
-                : "canvas-5000";
+            let canaryCell = "canvas-5000";
             let startP50: number;
             let endP50: number;
             let page: Record<string, unknown>;
             const budgetWarnings: string[] = [];
+            /** Bulk canary p50 is already a batch wall; Exp 01 multiplies p50 × batchSize. */
+            let canaryBatchWallMs: number | null = null;
 
             if (mode === "bulk") {
               const canaryN = Math.min(...paragraphCounts);
               const canaryOpts = buildBulkCanaryOpts({
                 paragraphCount: canaryN,
                 warmup,
-                maxDurationMs: bulkMaxDurationMs,
-                cooldownMs,
                 seed,
                 label: `${campaignId}:canary-start`,
               });
-              const canaryStartPage = await runBulkPage(handle.browser, canaryOpts);
-              const start = cellP50(canaryStartPage as never, canaryCell);
-              if (start === null) throw new Error(`canary start missing ${canaryCell} p50`);
-              startP50 = start;
+              const canaryStart = await runBulkCanaryPage(handle.browser, canaryOpts);
+              canaryCell = canaryStart.cell;
+              startP50 = canaryStart.p50;
+              canaryBatchWallMs = canaryStart.p50;
+              console.log(
+                `bulk canary start: cell=${canaryStart.cell} p50=${canaryStart.p50.toFixed(3)}ms ` +
+                  `batch=${canaryStart.canaryBatchSize} n=${canaryStart.nSamples}`,
+              );
 
               // Only CLI --sample-cost-ms overrides go to runBulk. Runner estimates
               // are for Node logging / hard refusal; merging them would skip
@@ -810,13 +846,22 @@ Bulk smoke:
 
               page = await runBulkPage(handle.browser, mainOpts);
 
-              const canaryEndPage = await runBulkPage(handle.browser, {
+              const canaryEnd = await runBulkCanaryPage(handle.browser, {
                 ...canaryOpts,
+                // Keep the same batch size the start canary settled on.
+                canaryBatchSize: canaryStart.canaryBatchSize,
                 label: `${campaignId}:canary-end`,
               });
-              const end = cellP50(canaryEndPage as never, canaryCell);
-              if (end === null) throw new Error(`canary end missing ${canaryCell} p50`);
-              endP50 = end;
+              if (canaryEnd.cell !== canaryCell) {
+                throw new Error(
+                  `bulk canary cell mismatch: start ${canaryCell} vs end ${canaryEnd.cell}`,
+                );
+              }
+              endP50 = canaryEnd.p50;
+              console.log(
+                `bulk canary end: cell=${canaryEnd.cell} p50=${canaryEnd.p50.toFixed(3)}ms ` +
+                  `batch=${canaryEnd.canaryBatchSize}`,
+              );
             } else {
               const canaryOpts: RunOptsPage = {
                 strategies: ["canvas"],
@@ -898,7 +943,8 @@ Bulk smoke:
               typeof (page as { config?: { batchSize?: number } }).config?.batchSize === "number"
                 ? (page as { config: { batchSize: number } }).config.batchSize
                 : 1;
-            const canaryBatchMs = startP50 * batch;
+            // Bulk canary p50 is already the batch wall; Exp 01 stores amortized p50.
+            const canaryBatchMs = canaryBatchWallMs ?? startP50 * batch;
             if (canaryBatchMs < 20 * timerPrecision) {
               console.warn(
                 `warn: canary batch duration ${canaryBatchMs.toFixed(2)}ms < 20 * timerPrecision (${timerPrecision}ms)`,
@@ -970,16 +1016,13 @@ Bulk smoke:
             const pageCells = record.page.cells;
             const n = pageCells.reduce((m, c) => Math.max(m, c.nSamples), 0);
             const truncated = pageCells.some((c) => c.truncated);
-            const bulkHighlightKey =
-              mode === "bulk" ? bulkCanaryCellKey(Math.min(...paragraphCounts)) : null;
             summaryRows.push({
               browser: slot.browser,
               runId: record.runId,
               dom5000: cellP50(record.page, "dom-5000") ?? undefined,
               canvas5000: cellP50(record.page, "canvas-5000") ?? undefined,
-              bulkHighlight: bulkHighlightKey
-                ? (cellP50(record.page, bulkHighlightKey) ?? undefined)
-                : undefined,
+              // Bulk summary uses canary batch-wall p50 (not a page cell).
+              bulkHighlight: mode === "bulk" ? startP50 : undefined,
               n,
               truncated,
               canaryDrift: Number(canaryDriftPct(record.canary!).toFixed(2)),

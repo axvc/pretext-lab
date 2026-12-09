@@ -1,5 +1,10 @@
 import type { CellBudgetAssessment } from "./budget";
-import type { BulkHeightProbeRow, BulkPageRunRecord } from "./bulk-session";
+import type {
+  BulkCanaryOpts,
+  BulkCanaryResult,
+  BulkHeightProbeRow,
+  BulkPageRunRecord,
+} from "./bulk-session";
 import type { PageRunRecord } from "./record";
 import type {
   BulkCacheState,
@@ -97,6 +102,11 @@ export type BenchApi = {
    */
   runBulk(opts?: BulkRunOpts): Promise<BulkPageRunRecord>;
   /**
+   * Bulk canary only (Mac runner). Batches measureAll walls so p50 stays >0 on
+   * coarse timers. Timed bulk cells stay batchSize 1. Throws if unavailable.
+   */
+  runBulkCanary(opts?: BulkCanaryOpts): Promise<BulkCanaryResult>;
+  /**
    * Estimate every planned cell's sample cost without timed samples.
    * Used by the Mac runner so Node can log budget warnings before any timing.
    * On `/bench/bulk` this runs the bulk estimator (bulk cell keys).
@@ -134,6 +144,7 @@ export type BenchAdapter = {
     opts: BulkRunOpts,
     signals: { onProgress: (progress: BenchProgress) => void },
   ) => Promise<BulkPageRunRecord>;
+  runBulkCanary?: (opts?: BulkCanaryOpts) => Promise<BulkCanaryResult>;
   estimateBulkBudgets?: (opts?: BulkRunOpts) => Promise<CellBudgetAssessment[]>;
   probeBulkHeights?: (opts?: {
     paragraphCount?: number;
@@ -196,6 +207,13 @@ export function installBenchApi(
       }
       const runBulk = adapter.runBulk;
       return runExclusive(() => runBulk(opts, { onProgress: (p) => { progress = p; } }));
+    },
+    runBulkCanary(opts = {}) {
+      if (!adapter.runBulkCanary) {
+        throw new Error("bench: runBulkCanary is not available on this page");
+      }
+      // Outside runExclusive: does not replace the main bulk result.
+      return adapter.runBulkCanary(opts);
     },
     whenDone() {
       if (status === "done" && result) return Promise.resolve(result);

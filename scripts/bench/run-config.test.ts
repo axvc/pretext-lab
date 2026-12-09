@@ -124,22 +124,22 @@ describe("bulk plan helpers", () => {
     expect(opts.cacheState).toBe("warm");
   });
 
-  it("buildBulkCanaryOpts uses canvas first-render with allowTruncation true", () => {
+  it("buildBulkCanaryOpts targets runBulkCanary (batched walls)", () => {
     const opts = buildBulkCanaryOpts({
       paragraphCount: 10,
       warmup: 5,
-      cooldownMs: 500,
       seed: 7,
       label: "canary",
     });
     expect(opts).toMatchObject({
-      paragraphCounts: [10],
-      scenarios: ["first-render"],
-      strategies: ["canvas"],
+      paragraphCount: 10,
+      canaryBatchSize: 1000,
       iterations: 50,
-      allowTruncation: true,
+      warmup: 5,
+      seed: 7,
+      label: "canary",
     });
-    expect(bulkCanaryCellKey(10)).toBe("canvas-first-render-n10");
+    expect(bulkCanaryCellKey(10, 1000)).toBe("canvas-first-render-n10-canaryx1000");
   });
 
   it("bulkPlanKeys covers strategy × scenario × N", () => {

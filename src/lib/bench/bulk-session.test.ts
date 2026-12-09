@@ -9,10 +9,12 @@ import {
 } from "./bulk-sampling";
 import {
   buildBulkPageRunRecord,
+  bulkCanaryCellKey,
   bulkCellKey,
   cellDrift,
   estimateBulkSessionBudgets,
   isBulkNonConvergenceBudget,
+  runBulkCanary,
   runBulkSession,
   samplingTierLabel,
   type BulkCellResult,
@@ -1125,6 +1127,126 @@ describe("estimateBulkSessionBudgets", () => {
       "pretext-first-render-n10",
       "pretext-re-layout-n10",
     ]);
+  });
+});
+
+describe("runBulkCanary (AXV-760)", () => {
+  it("yields p50 > 0 under a 1 ms floor timer where single measureAll rounds to 0", async () => {
+    let t = 1_000;
+    let measureCalls = 0;
+    const strategies = {
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0.01,
+          measureAll: () => {
+            // Sub-ms work: a single pass floors to 0; a batch of 1000 advances the clock.
+            measureCalls += 1;
+            t += 0.05;
+            return texts.map(() => 1);
+          },
+          teardown: () => {},
+        }),
+      },
+      "dom-batched": {
+        name: "dom-batched" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+      "dom-thrashed": {
+        name: "dom-thrashed" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+      pretext: {
+        name: "pretext" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+    } as Record<BulkStrategyName, BulkStrategy>;
+
+    const result = await runBulkCanary(
+      {
+        paragraphCount: 10,
+        canaryBatchSize: 1000,
+        iterations: 20,
+        warmup: 2,
+        seed: 22,
+      },
+      {
+        strategies,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+        now: () => Math.floor(t),
+      },
+    );
+
+    expect(result.p50).toBeGreaterThan(0);
+    expect(result.cell).toBe(bulkCanaryCellKey(10, result.canaryBatchSize));
+    expect(result.canaryBatchSize).toBeGreaterThanOrEqual(1000);
+    // Each canary sample is a batch of measureAll; not batchSize 1 timed cells.
+    expect(measureCalls).toBeGreaterThan(1000);
+  });
+
+  it("grows canaryBatchSize when the initial batch still rounds to 0", async () => {
+    let t = 1_000;
+    const strategies = {
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => {
+            t += 0.002; // needs >500 calls to tick a 1 ms floor
+            return texts.map(() => 1);
+          },
+          teardown: () => {},
+        }),
+      },
+      "dom-batched": {
+        name: "dom-batched" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+      "dom-thrashed": {
+        name: "dom-thrashed" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+      pretext: {
+        name: "pretext" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: () => texts.map(() => 1),
+        }),
+      },
+    } as Record<BulkStrategyName, BulkStrategy>;
+
+    const result = await runBulkCanary(
+      {
+        paragraphCount: 10,
+        canaryBatchSize: 16, // too small at 0.002 ms/op for a 1 ms floor
+        iterations: 5,
+        warmup: 1,
+      },
+      {
+        strategies,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+        now: () => Math.floor(t),
+      },
+    );
+    expect(result.p50).toBeGreaterThan(0);
+    expect(result.canaryBatchSize).toBeGreaterThan(16);
   });
 });
 

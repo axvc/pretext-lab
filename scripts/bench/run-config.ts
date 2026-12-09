@@ -127,8 +127,9 @@ export function benchPageUrl(origin: string, mode: BenchMode, experiment: string
   return `${origin}/experiments/${experiment}`;
 }
 
-export function bulkCanaryCellKey(paragraphCount: number): string {
-  return `canvas-first-render-n${paragraphCount}`;
+/** @deprecated Prefer bulk-session bulkCanaryCellKey(n, canaryBatchSize). */
+export function bulkCanaryCellKey(paragraphCount: number, canaryBatchSize = 1000): string {
+  return `canvas-first-render-n${paragraphCount}-canaryx${canaryBatchSize}`;
 }
 
 export function buildSingleMainOpts(input: {
@@ -191,26 +192,28 @@ export function buildBulkMainOpts(input: {
   };
 }
 
+/** Opts for window.__bench.runBulkCanary (batched walls; not runBulk). */
 export function buildBulkCanaryOpts(input: {
   paragraphCount: number;
   warmup: number;
-  maxDurationMs?: number;
-  cooldownMs: number;
   seed: number;
   label: string;
-}): BulkPageOpts {
+  canaryBatchSize?: number;
+  iterations?: number;
+}): {
+  paragraphCount: number;
+  canaryBatchSize: number;
+  iterations: number;
+  warmup: number;
+  seed: number;
+  label: string;
+} {
   return {
-    paragraphCounts: [input.paragraphCount],
-    scenarios: ["first-render"],
-    strategies: ["canvas"],
+    paragraphCount: input.paragraphCount,
+    canaryBatchSize: input.canaryBatchSize ?? 1000,
+    iterations: input.iterations ?? 50,
     warmup: Math.min(input.warmup, 200),
-    iterations: 50,
-    ...(input.maxDurationMs !== undefined ? { maxDurationMs: input.maxDurationMs } : {}),
-    cooldownMs: input.cooldownMs,
-    allowTruncation: true,
     seed: input.seed,
-    identical: false,
-    cacheState: "cold",
     label: input.label,
   };
 }

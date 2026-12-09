@@ -39,15 +39,27 @@ export function evaluateAcceptance(record: RunRecord): Acceptance {
     if (cell.error) {
       // Honest 30 s non-convergence is a warning, not an acceptance failure (AXV-758).
       if (didNotConverge) {
+        const limit =
+          "stopReason" in cell && cell.stopReason === "wall-cap"
+            ? "wall 60 s"
+            : "stopReason" in cell && cell.stopReason === "timed-budget"
+              ? "timed 30 s"
+              : "timed 30 s / wall 60 s";
         warnings.push(
-          `cell ${cell.key} did not converge within 30 s at n=${cell.nSamples}`,
+          `cell ${cell.key} did not converge within ${limit} at n=${cell.nSamples}`,
         );
       } else {
         reasons.push(`cell ${cell.key} failed: ${cell.error.name}: ${cell.error.message}`);
       }
     } else if (didNotConverge) {
+      const limit =
+        "stopReason" in cell && cell.stopReason === "wall-cap"
+          ? "wall 60 s"
+          : "stopReason" in cell && cell.stopReason === "timed-budget"
+            ? "timed 30 s"
+            : "timed 30 s / wall 60 s";
       warnings.push(
-        `cell ${cell.key} did not converge within 30 s at n=${cell.nSamples}; p50 only`,
+        `cell ${cell.key} did not converge within ${limit} at n=${cell.nSamples}; p50 only`,
       );
     } else if (cell.truncated) {
       warnings.push(`cell ${cell.key} was truncated at n=${cell.nSamples}; p50 only`);

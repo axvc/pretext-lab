@@ -2,6 +2,7 @@
  * CLI config for `pnpm bench:run` (Exp 01 single-text and Exp 02 bulk).
  * Pure helpers so unit tests can cover both modes without WebdriverIO.
  */
+import { BULK_CELL_WALL_CAP_MS } from "../../src/lib/bench/bulk-sampling";
 import type { BulkCacheState, BulkScenario, BulkStrategyName } from "../../src/lib/bench/strategies/bulk-types";
 import {
   BULK_CACHE_STATES,
@@ -244,7 +245,7 @@ export function bulkPlanKeys(
  * Sample costs passed into `runBulk`. Only intentional CLI `--sample-cost-ms`
  * overrides. Runner estimate results must not be merged in: a present key makes
  * `runBulkSession` skip per-cell preflight, which drops the re-layout prepared
- * handoff and the carried 30 s wall.
+ * handoff and the carried wall cap.
  */
 export function bulkSampleCostsForRun(
   explicitFromCli: Record<string, number>,
@@ -253,11 +254,12 @@ export function bulkSampleCostsForRun(
 }
 
 /**
- * Per-slot script deadline. Bulk cells are capped at 30 s non-convergence,
- * so use that ceiling when maxDurationMs was omitted.
+ * Per-slot script deadline. Bulk cells use the 60 s wall cap (AXV-764) when
+ * maxDurationMs was omitted; an explicit override still cannot shrink the
+ * deadline below that wall because restore work may use it.
  *
  * Bulk mode estimates every cell once in Node before `runBulk`, then
- * `runBulkSession` estimates again per cell (handoff / 30 s wall). Count both
+ * `runBulkSession` estimates again per cell (handoff / wall cap). Count both
  * passes so the WebdriverIO script deadline cannot cut off a legitimate run.
  */
 export function slotDeadlineMs(input: {
@@ -265,7 +267,10 @@ export function slotDeadlineMs(input: {
   cellCount: number;
   maxDurationMs: number | undefined;
 }): number {
-  const perCell = input.maxDurationMs ?? (input.mode === "bulk" ? 30_000 : 60_000);
+  const perCell =
+    input.mode === "bulk"
+      ? Math.max(input.maxDurationMs ?? BULK_CELL_WALL_CAP_MS, BULK_CELL_WALL_CAP_MS)
+      : (input.maxDurationMs ?? 60_000);
   const estimatePasses = input.mode === "bulk" ? 2 : 1;
   return input.cellCount * estimatePasses * (perCell + 15_000) + 120_000;
 }

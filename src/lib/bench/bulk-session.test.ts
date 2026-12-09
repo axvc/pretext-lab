@@ -3,15 +3,18 @@ import { parsePageRunRecord } from "../results/schema";
 import { pageRecord } from "../results/testing";
 import {
   BULK_BATCH_SIZE,
+  BULK_CELL_WALL_CAP_MS,
   BULK_DEEP_TARGET_N,
   BULK_DID_NOT_CONVERGE_ERROR,
   BULK_DID_NOT_CONVERGE_MESSAGE,
+  BULK_NON_CONVERGENCE_MS,
 } from "./bulk-sampling";
 import {
   buildBulkPageRunRecord,
   bulkCanaryCellKey,
   bulkCellKey,
   cellDrift,
+  classifyBulkStopReason,
   estimateBulkSessionBudgets,
   isBulkNonConvergenceBudget,
   runBulkCanary,
@@ -119,7 +122,7 @@ describe("runBulkSession", () => {
     expect(results[0]!.samplingTier).toBe("deep");
   });
 
-  it("stops at 30 s and records didNotConverge (AXV-758)", async () => {
+  it("stops at timed 30 s and records didNotConverge with stopReason (AXV-758/764)", async () => {
     let clock = 0;
     const strategies = {
       ...fakeMap,
@@ -141,7 +144,7 @@ describe("runBulkSession", () => {
         strategies: ["canvas"],
         warmup: 0,
         iterations: 10,
-        // Omit override so the cell uses the 30 s convergence ceiling.
+        // Omit override so the cell uses the 30 s timed ceiling.
         sampleCostMsByKey: { "canvas-first-render-n10": 12_000 },
       },
       {},
@@ -150,10 +153,12 @@ describe("runBulkSession", () => {
     expect(results).toHaveLength(1);
     const cell = results[0]!;
     expect(cell.didNotConverge).toBe(true);
+    expect(cell.stopReason).toBe("timed-budget");
     expect(cell.truncated).toBe(true);
     expect(cell.error).toBeNull();
     expect(cell.nSamples).toBeGreaterThan(0);
     expect(cell.nSamples).toBeLessThan(10);
+    expect(cell.totalTimedMs!).toBeGreaterThan(BULK_NON_CONVERGENCE_MS);
     expect(cell.summary).not.toBeNull();
     const record = buildBulkPageRunRecord({
       experiment: "02-bulk-harness",
@@ -168,6 +173,7 @@ describe("runBulkSession", () => {
       cells: results,
     });
     expect(record.cells[0]!.didNotConverge).toBe(true);
+    expect(record.cells[0]!.stopReason).toBe("timed-budget");
     // Non-convergence keeps the truncated percentile policy: p50 only.
     expect(record.cells[0]!.summary).not.toHaveProperty("p95");
     expect(record.cells[0]!.summary).not.toHaveProperty("p99");
@@ -198,7 +204,7 @@ describe("runBulkSession", () => {
     });
   });
 
-  it("counts afterSample restore toward the 30 s stop", async () => {
+  it("does not stop re-layout on restore when timed samples are still under 30 s (AXV-764)", async () => {
     let clock = 0;
     const strategies = {
       ...fakeMap,
@@ -227,9 +233,48 @@ describe("runBulkSession", () => {
       { ...deps, strategies, now: () => clock },
     );
     const cell = results[0]!;
-    // Establish 10 s, then sample 10 s + restore 10 s → wall 30 s. Next sample refused.
+    // Establish 10 s, then sample+restore pairs. At wall 30 s timed is only ~10–20 s,
+    // so the old 30 s wall stop must not truncate early (pilot re-layout bug).
+    expect(cell.nSamples).toBeGreaterThan(1);
+    expect((cell.totalTimedMs ?? 0)).toBeLessThanOrEqual(BULK_NON_CONVERGENCE_MS + 10_000);
+    // Eventually hits timed 30 s or wall 60 s.
     expect(cell.didNotConverge).toBe(true);
-    expect(cell.nSamples).toBe(1);
+    expect(cell.stopReason === "timed-budget" || cell.stopReason === "wall-cap").toBe(true);
+  });
+
+  it("stops on the 60 s wall cap when restore dominates timed work", async () => {
+    let clock = 0;
+    const strategies = {
+      ...fakeMap,
+      canvas: {
+        name: "canvas" as const,
+        prepareForTexts: async (texts: string[]) => ({
+          prepareMs: 0,
+          measureAll: (widthPx: number) => {
+            // Cheap timed 480; expensive restore/establish 600 burns the wall.
+            clock += widthPx === 480 ? 1_000 : 14_000;
+            return texts.map(() => 1);
+          },
+        }),
+      },
+    };
+    const results = await runBulkSession(
+      {
+        paragraphCounts: [3],
+        scenarios: ["re-layout"],
+        strategies: ["canvas"],
+        warmup: 0,
+        iterations: 50,
+        sampleCostMsByKey: { "canvas-re-layout-n3": 1_000 },
+      },
+      {},
+      { ...deps, strategies, now: () => clock },
+    );
+    const cell = results[0]!;
+    expect(cell.didNotConverge).toBe(true);
+    expect(cell.stopReason).toBe("wall-cap");
+    expect(cell.totalTimedMs!).toBeLessThan(BULK_NON_CONVERGENCE_MS);
+    expect(clock).toBeGreaterThanOrEqual(BULK_CELL_WALL_CAP_MS);
   });
 
   it("does not truncate on yield/restore when timed samples fit the duration budget", async () => {
@@ -306,7 +351,7 @@ describe("runBulkSession", () => {
     expect(cell.nSamples).toBeLessThan(100);
   });
 
-  it("aborts estimate warmup when the cell wall (incl. restore) reaches 30 s", async () => {
+  it("aborts estimate warmup when the cell wall (incl. restore) reaches the 60 s cap", async () => {
     let clock = 0;
     let measureCalls = 0;
     const strategies = {
@@ -339,9 +384,10 @@ describe("runBulkSession", () => {
     const cell = results[0]!;
     expect(cell.didNotConverge).toBe(true);
     expect(cell.nSamples).toBe(0);
-    // establish (1) + first estimate pass measure+restore (2) = 3; must not burn all 5 warmups.
-    expect(measureCalls).toBeLessThan(5 + 1 + 1);
-    expect(clock).toBeGreaterThanOrEqual(30_000);
+    // establish (1) + estimate passes with restore must stop before burning all warmups
+    // against the 60 s wall (or a single timed pass ≥ 30 s).
+    expect(measureCalls).toBeLessThan(5 + 1 + 1 + 2);
+    expect(clock).toBeGreaterThanOrEqual(BULK_NON_CONVERGENCE_MS);
   });
 
   it("capped tier that finishes inside 30 s is not didNotConverge", async () => {
@@ -380,7 +426,7 @@ describe("runBulkSession", () => {
     expect(clock).toBeLessThan(30_000);
   });
 
-  it("records didNotConverge when the last sample finishes after 30 s", async () => {
+  it("records didNotConverge when the last sample finishes after timed 30 s", async () => {
     let clock = 0;
     const strategies = {
       ...fakeMap,
@@ -408,11 +454,12 @@ describe("runBulkSession", () => {
       { ...deps, strategies, now: () => clock },
     );
     const cell = results[0]!;
-    // Both target samples ran; the second ended at 40 s wall.
+    // Both target samples ran; totalTimedMs overshoots the 30 s timed budget.
     expect(cell.nSamples).toBe(2);
     expect(cell.truncated).toBe(false);
     expect(cell.didNotConverge).toBe(true);
-    expect(clock).toBeGreaterThanOrEqual(30_000);
+    expect(cell.stopReason).toBe("timed-budget");
+    expect(cell.totalTimedMs!).toBeGreaterThan(BULK_NON_CONVERGENCE_MS);
   });
 
   it("allowTruncation false records DidNotConverge for the 30 s rule and continues", async () => {
@@ -442,7 +489,7 @@ describe("runBulkSession", () => {
     expect(fast.nSamples).toBe(10);
   });
 
-  it("counts preflight measurement wall when allowTruncation is false (8 s passes)", async () => {
+  it("counts preflight measurement wall toward the 60 s wall cap (8 s passes)", async () => {
     const run = async (allowTruncation: boolean) => {
       let clock = 0;
       const strategies = {
@@ -477,13 +524,16 @@ describe("runBulkSession", () => {
     const truthy = await run(true);
     expect(falsy.cell.didNotConverge).toBe(true);
     expect(truthy.cell.didNotConverge).toBe(true);
-    expect(falsy.cell.nSamples).toBe(0);
-    expect(truthy.cell.nSamples).toBe(0);
-    expect(falsy.clock).toBeLessThan(40_000);
-    expect(truthy.clock).toBeLessThan(40_000);
+    // Preflight ~48 s; remaining wall still allows a couple of timed samples.
+    expect(falsy.cell.stopReason).toBe("wall-cap");
+    expect(truthy.cell.stopReason).toBe("wall-cap");
+    expect(falsy.cell.nSamples).toBeGreaterThan(0);
+    expect(truthy.cell.nSamples).toBeGreaterThan(0);
+    expect(falsy.clock).toBeGreaterThanOrEqual(BULK_CELL_WALL_CAP_MS);
+    expect(truthy.clock).toBeGreaterThanOrEqual(BULK_CELL_WALL_CAP_MS);
   });
 
-  it("counts preflight measurement wall when allowTruncation is false (4 s passes)", async () => {
+  it("carries preflight wall without false DNC when capped n finishes under both limits", async () => {
     const run = async (allowTruncation: boolean) => {
       let clock = 0;
       const strategies = {
@@ -515,17 +565,18 @@ describe("runBulkSession", () => {
 
     const falsy = await run(false);
     const truthy = await run(true);
-    expect(falsy.cell.didNotConverge).toBe(true);
-    expect(truthy.cell.didNotConverge).toBe(true);
-    // allowTruncation true: estimate 24 s then up to two timed samples before wall.
-    expect(truthy.cell.nSamples).toBeLessThanOrEqual(2);
-    // allowTruncation false must not ignore the 24 s preflight and run a full capped n.
-    expect(falsy.cell.nSamples).toBeLessThanOrEqual(truthy.cell.nSamples);
-    expect(falsy.clock).toBeLessThan(45_000);
-    expect(truthy.clock).toBeLessThan(45_000);
+    // Preflight ~24 s + capped timed n=7 (~28 s) finishes under timed 30 s and wall 60 s.
+    // Old 30 s wall would have marked DNC; AXV-764 must not.
+    expect(falsy.cell.didNotConverge).toBe(false);
+    expect(truthy.cell.didNotConverge).toBe(false);
+    expect(falsy.cell.nSamples).toBe(7);
+    expect(truthy.cell.nSamples).toBe(7);
+    expect(falsy.cell.totalTimedMs).toBe(28_000);
+    expect(falsy.clock).toBeGreaterThan(28_000); // includes carried preflight wall
+    expect(falsy.clock).toBeLessThan(BULK_CELL_WALL_CAP_MS);
   });
 
-  it("upfrontBudget also carries preflight wall into the 30 s stop", async () => {
+  it("upfrontBudget also carries preflight wall into the 60 s wall cap", async () => {
     let clock = 0;
     const strategies = {
       ...fakeMap,
@@ -553,7 +604,8 @@ describe("runBulkSession", () => {
       { ...deps, strategies, now: () => clock },
     );
     expect(results[0]!.didNotConverge).toBe(true);
-    expect(results[0]!.nSamples).toBe(0);
+    expect(results[0]!.stopReason).toBe("wall-cap");
+    expect(results[0]!.nSamples).toBeGreaterThan(0);
   });
 
   it("caller-supplied sampleCostMsByKey does not invent preflight wall", async () => {
@@ -590,7 +642,7 @@ describe("runBulkSession", () => {
     expect(clock).toBe(24_000);
   });
 
-  it("upfrontBudget with allowTruncation true keeps samples until the wall hits 30 s", async () => {
+  it("upfrontBudget with allowTruncation true keeps samples until timed 30 s or wall 60 s", async () => {
     let clock = 0;
     let measureCalls = 0;
     const strategies = {
@@ -621,15 +673,16 @@ describe("runBulkSession", () => {
       { ...deps, strategies, now: () => clock },
     );
     const cell = results[0]!;
-    // Preflight 16 s; remaining wall still collects timed samples.
+    // Preflight 16 s; remaining budget still collects timed samples.
     expect(cell.didNotConverge).toBe(true);
+    expect(cell.stopReason).toBe("timed-budget");
     expect(cell.nSamples).toBeGreaterThan(0);
     expect(cell.error).toBeNull();
-    expect(clock).toBeGreaterThanOrEqual(30_000);
+    expect(cell.totalTimedMs!).toBeGreaterThan(BULK_NON_CONVERGENCE_MS);
     expect(measureCalls).toBeGreaterThan(2);
   });
 
-  it("upfrontBudget with caller sampleCostMsByKey still times until the wall", async () => {
+  it("upfrontBudget with caller sampleCostMsByKey still times until the timed budget", async () => {
     let clock = 0;
     let measureCalls = 0;
     const strategies = {
@@ -662,6 +715,7 @@ describe("runBulkSession", () => {
     );
     const cell = results[0]!;
     expect(cell.didNotConverge).toBe(true);
+    expect(cell.stopReason).toBe("timed-budget");
     expect(cell.nSamples).toBe(4);
     expect(cell.error).toBeNull();
     expect(clock).toBe(32_000);
@@ -772,8 +826,9 @@ describe("runBulkSession", () => {
     expect(truthy.widths).toEqual(falsy.widths);
     expect(falsy.cell.nSamples).toBe(1);
     expect(truthy.cell.nSamples).toBe(1);
-    expect(falsy.cell.didNotConverge).toBe(true);
-    expect(truthy.cell.didNotConverge).toBe(true);
+    // Wall 35 s is under the 60 s cap; timed work finished the requested n=1.
+    expect(falsy.cell.didNotConverge).toBe(false);
+    expect(truthy.cell.didNotConverge).toBe(false);
     expect(falsy.cell.error).toBeNull();
     expect(truthy.cell.error).toBeNull();
     expect(falsy.clock).toBe(35_000);
@@ -870,6 +925,39 @@ describe("runBulkSession", () => {
     expect(maxAttachedRelayout).toBe(1);
     expect(livePrepared).toBe(0);
     expect(attachedRelayout).toBe(0);
+  });
+
+  it("classifyBulkStopReason prefers wall-cap over timed-budget", () => {
+    expect(
+      classifyBulkStopReason({
+        wallElapsedMs: BULK_CELL_WALL_CAP_MS,
+        totalTimedMs: BULK_NON_CONVERGENCE_MS + 1,
+        truncated: true,
+        plannedMaxDurationMs: BULK_NON_CONVERGENCE_MS,
+        nSamples: 10,
+        targetN: 500,
+      }),
+    ).toBe("wall-cap");
+    expect(
+      classifyBulkStopReason({
+        wallElapsedMs: 40_000,
+        totalTimedMs: BULK_NON_CONVERGENCE_MS + 1,
+        truncated: true,
+        plannedMaxDurationMs: BULK_NON_CONVERGENCE_MS,
+        nSamples: 100,
+        targetN: 500,
+      }),
+    ).toBe("timed-budget");
+    expect(
+      classifyBulkStopReason({
+        wallElapsedMs: 10_000,
+        totalTimedMs: 50,
+        truncated: true,
+        plannedMaxDurationMs: 100,
+        nSamples: 2,
+        targetN: 100,
+      }),
+    ).toBeUndefined();
   });
 
   it("isBulkNonConvergenceBudget separates 30 s rule from short-budget refuse", () => {

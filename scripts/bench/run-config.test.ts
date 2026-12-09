@@ -209,10 +209,15 @@ describe("bulkSampleCostsForRun", () => {
 });
 
 describe("slotDeadlineMs", () => {
-  it("counts two bulk passes (Node estimate + runBulk) when maxDurationMs is omitted", () => {
+  it("counts two bulk passes (Node estimate + runBulk) against the 60 s wall cap", () => {
     const bulk = slotDeadlineMs({ mode: "bulk", cellCount: 8, maxDurationMs: undefined });
     const single = slotDeadlineMs({ mode: "single", cellCount: 12, maxDurationMs: 60_000 });
-    expect(bulk).toBe(8 * 2 * (30_000 + 15_000) + 120_000);
+    expect(bulk).toBe(8 * 2 * (60_000 + 15_000) + 120_000);
     expect(single).toBe(12 * (60_000 + 15_000) + 120_000);
+  });
+
+  it("does not shrink the bulk deadline below the wall cap when maxDurationMs is short", () => {
+    const bulk = slotDeadlineMs({ mode: "bulk", cellCount: 2, maxDurationMs: 5_000 });
+    expect(bulk).toBe(2 * 2 * (60_000 + 15_000) + 120_000);
   });
 });

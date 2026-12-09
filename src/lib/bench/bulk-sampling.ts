@@ -1,7 +1,7 @@
 import { PERCENTILE_POLICY } from "../results/policy";
 
 /**
- * Bulk sampling policy (AXV-522 / AXV-526 / AXV-758).
+ * Bulk sampling policy (AXV-522 / AXV-526 / AXV-758 / AXV-764).
  *
  * One timed sample is one pass over N paragraphs (batchSize: 1). Depth is a
  * function of estimated pass cost and the cell budget, not of N alone:
@@ -14,9 +14,11 @@ import { PERCENTILE_POLICY } from "../results/policy";
  * the budget from N and the estimated pass cost, then still applies AXV-757
  * warn / refuse via assessCellBudget.
  *
- * AXV-523 / AXV-758: a bulk cell must finish inside BULK_NON_CONVERGENCE_MS or
- * record that it did not converge. resolveBulkDurationBudget never returns more
- * than that ceiling (overrides may only lower it).
+ * AXV-523 / AXV-758 / AXV-764: timed samples must finish inside
+ * BULK_NON_CONVERGENCE_MS (30 s of totalTimedMs) or the cell records
+ * didNotConverge. Untimed restore / establish / yield are capped separately by
+ * BULK_CELL_WALL_CAP_MS (60 s). resolveBulkDurationBudget never returns more
+ * than the timed ceiling (overrides may only lower it).
  */
 
 export const BULK_BATCH_SIZE = 1 as const;
@@ -28,15 +30,25 @@ export const BULK_DEEP_TARGET_N = PERCENTILE_POLICY.p99MinN;
 export const BULK_SHALLOW_TARGET_N = PERCENTILE_POLICY.p95MinN;
 
 /**
- * Hard cell wall-clock ceiling (AXV-523 DoD / AXV-758). A cell that cannot
- * finish inside this window stops and records `didNotConverge`.
+ * Timed sample budget for a bulk cell (AXV-523 DoD / AXV-758 / AXV-764).
+ * Applies to accumulated timed sample time (`totalTimedMs` / runBench
+ * `maxDurationMs`), not to untimed restore / yield / establish wall.
  *
- * The clock starts at the cell's pre-timing measurement work (re-layout
- * establish + estimate/warmup, including afterSample restore) and continues
- * through the timed sampling loop. Restore is outside each sample timer but
- * still advances this clock.
+ * A cell that cannot finish its target n inside this timed budget stops and
+ * records `didNotConverge` with `stopReason: "timed-budget"`.
  */
 export const BULK_NON_CONVERGENCE_MS = 30_000;
+
+/**
+ * Hard cell wall-clock cap (AXV-764). Covers pre-timing measurement work
+ * (re-layout establish + estimate/warmup, including afterSample restore) and
+ * the timed sampling loop. Restore is outside each sample timer (not charged
+ * to `totalTimedMs`) but still advances this wall. Named next to the timed
+ * budget so the two limits stay obvious at the call site.
+ *
+ * Hitting this cap records `didNotConverge` with `stopReason: "wall-cap"`.
+ */
+export const BULK_CELL_WALL_CAP_MS = 60_000;
 
 /** Soft ceiling: prefer deep only when deep work finishes within this window. */
 export const BULK_DEEP_COMFORT_MS = 60_000;
@@ -53,7 +65,10 @@ export const BULK_BUDGET_PER_PARAGRAPH_MS = 50;
 /** Explicit cell error name when a cell records non-convergence with no summary. */
 export const BULK_DID_NOT_CONVERGE_ERROR = "DidNotConverge" as const;
 
-export const BULK_DID_NOT_CONVERGE_MESSAGE = `did not converge within ${BULK_NON_CONVERGENCE_MS / 1000} s`;
+export const BULK_DID_NOT_CONVERGE_MESSAGE =
+  `did not converge within timed ${BULK_NON_CONVERGENCE_MS / 1000} s / wall ${BULK_CELL_WALL_CAP_MS / 1000} s`;
+
+export type BulkCellStopReason = "timed-budget" | "wall-cap";
 
 export type BulkSamplingTier = "deep" | "shallow" | "capped" | "unknown";
 
@@ -112,8 +127,9 @@ export type ResolveBulkBudgetInput = {
 
 /**
  * Raise the timed-loop budget for bulk so large N is not clipped by the 5 s
- * Exp 01 default, then clamp to BULK_NON_CONVERGENCE_MS (AXV-758). Overrides
- * may lower the budget for smoke; they cannot raise it past the 30 s stop.
+ * Exp 01 default, then clamp to BULK_NON_CONVERGENCE_MS (AXV-758 / AXV-764).
+ * Overrides may lower the budget for smoke; they cannot raise it past the 30 s
+ * timed stop. Untimed restore uses BULK_CELL_WALL_CAP_MS separately.
  * Still returns a finite budget that AXV-757 can assess.
  */
 export function resolveBulkDurationBudget(input: ResolveBulkBudgetInput): number {

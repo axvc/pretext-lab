@@ -43,6 +43,8 @@ export const PageCellSchema = z
     samples: z.array(nonNeg),
     nSamples: z.number().int().nonnegative(),
     truncated: z.boolean(),
+    /** AXV-764: which cell limit stopped sampling. Absent on older records. */
+    stopReason: z.enum(["timed-budget", "wall-cap"]).optional(),
     summary: SummarySchema.nullable(),
     error: z.object({ name: z.string(), message: z.string() }).nullable(),
   })

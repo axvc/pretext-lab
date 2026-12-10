@@ -931,8 +931,9 @@ Bulk smoke:
                 runEndCanary: async () => {
                   const canaryEnd = await runBulkCanaryPage(handle!.browser, {
                     ...canaryOpts,
-                    // Keep the same batch size the start canary settled on.
+                    // Reuse the start canary batch exactly (AXV-765).
                     canaryBatchSize: settledCanaryBatchSize,
+                    growBatchToFloor: false,
                     label: `${campaignId}:canary-end`,
                   });
                   console.log(
@@ -1035,11 +1036,16 @@ Bulk smoke:
                 ? (page as { config: { batchSize: number } }).config.batchSize
                 : 1;
             // Bulk canary p50 is already the batch wall; Exp 01 stores amortized p50.
+            // AXV-765: bulk runBulkCanary grows to the resolution floor (or fails).
+            // Exp 01 still only warns when the canary wall is sub-resolution.
             const canaryBatchMs = canaryBatchWallMs ?? startP50 * batch;
             if (canaryBatchMs < 20 * timerPrecision) {
-              console.warn(
-                `warn: canary batch duration ${canaryBatchMs.toFixed(2)}ms < 20 * timerPrecision (${timerPrecision}ms)`,
-              );
+              const msg =
+                `canary batch duration ${canaryBatchMs.toFixed(2)}ms < 20 * timerPrecision (${timerPrecision}ms)`;
+              if (mode === "bulk") {
+                throw new Error(`bulk ${msg}`);
+              }
+              console.warn(`warn: ${msg}`);
             }
 
             const browserPreexisted = false; // preflight refused if it did

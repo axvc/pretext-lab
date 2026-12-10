@@ -10,8 +10,11 @@ import {
   BULK_NON_CONVERGENCE_MS,
 } from "./bulk-sampling";
 import {
+  BULK_CANARY_DEFAULT_BATCH_SIZE,
+  BULK_CANARY_TARGET_P50_MS,
   buildBulkPageRunRecord,
   bulkCanaryCellKey,
+  bulkCanaryP50FloorMs,
   bulkCellKey,
   cellDrift,
   classifyBulkStopReason,
@@ -1218,46 +1221,47 @@ describe("estimateBulkSessionBudgets", () => {
   });
 });
 
-describe("runBulkCanary (AXV-760)", () => {
-  it("yields p50 > 0 under a 1 ms floor timer where single measureAll rounds to 0", async () => {
+function stubBulkStrategies(
+  canvasMeasure: (texts: string[]) => number[],
+): Record<BulkStrategyName, BulkStrategy> {
+  const idle = (name: BulkStrategyName): BulkStrategy => ({
+    name,
+    prepareForTexts: async (texts: string[]) => ({
+      prepareMs: 0,
+      measureAll: () => texts.map(() => 1),
+    }),
+  });
+  return {
+    canvas: {
+      name: "canvas",
+      prepareForTexts: async (texts: string[]) => ({
+        prepareMs: 0,
+        measureAll: () => canvasMeasure(texts),
+        teardown: () => {},
+      }),
+    },
+    "dom-batched": idle("dom-batched"),
+    "dom-thrashed": idle("dom-thrashed"),
+    pretext: idle("pretext"),
+  };
+}
+
+describe("runBulkCanary (AXV-760 / AXV-765)", () => {
+  it("bulkCanaryP50FloorMs uses target headroom above 20× timer precision", () => {
+    expect(bulkCanaryP50FloorMs(1)).toBe(BULK_CANARY_TARGET_P50_MS);
+    expect(bulkCanaryP50FloorMs(0.1)).toBe(BULK_CANARY_TARGET_P50_MS);
+    expect(bulkCanaryP50FloorMs(5)).toBe(100);
+  });
+
+  it("yields p50 at the resolution floor under a 1 ms quantized timer", async () => {
     let t = 1_000;
     let measureCalls = 0;
-    const strategies = {
-      canvas: {
-        name: "canvas" as const,
-        prepareForTexts: async (texts: string[]) => ({
-          prepareMs: 0.01,
-          measureAll: () => {
-            // Sub-ms work: a single pass floors to 0; a batch of 1000 advances the clock.
-            measureCalls += 1;
-            t += 0.05;
-            return texts.map(() => 1);
-          },
-          teardown: () => {},
-        }),
-      },
-      "dom-batched": {
-        name: "dom-batched" as const,
-        prepareForTexts: async (texts: string[]) => ({
-          prepareMs: 0,
-          measureAll: () => texts.map(() => 1),
-        }),
-      },
-      "dom-thrashed": {
-        name: "dom-thrashed" as const,
-        prepareForTexts: async (texts: string[]) => ({
-          prepareMs: 0,
-          measureAll: () => texts.map(() => 1),
-        }),
-      },
-      pretext: {
-        name: "pretext" as const,
-        prepareForTexts: async (texts: string[]) => ({
-          prepareMs: 0,
-          measureAll: () => texts.map(() => 1),
-        }),
-      },
-    } as Record<BulkStrategyName, BulkStrategy>;
+    // 0.05 ms/op × batch 1000 = 50 ms, which meets BULK_CANARY_TARGET_P50_MS.
+    const strategies = stubBulkStrategies((texts) => {
+      measureCalls += 1;
+      t += 0.05;
+      return texts.map(() => 1);
+    });
 
     const result = await runBulkCanary(
       {
@@ -1266,6 +1270,7 @@ describe("runBulkCanary (AXV-760)", () => {
         iterations: 20,
         warmup: 2,
         seed: 22,
+        timerPrecisionMs: 1,
       },
       {
         strategies,
@@ -1275,56 +1280,27 @@ describe("runBulkCanary (AXV-760)", () => {
       },
     );
 
-    expect(result.p50).toBeGreaterThan(0);
+    expect(result.p50).toBeGreaterThanOrEqual(bulkCanaryP50FloorMs(1));
     expect(result.cell).toBe(bulkCanaryCellKey(10, result.canaryBatchSize));
-    expect(result.canaryBatchSize).toBeGreaterThanOrEqual(1000);
-    // Each canary sample is a batch of measureAll; not batchSize 1 timed cells.
+    expect(result.canaryBatchSize).toBeGreaterThanOrEqual(BULK_CANARY_DEFAULT_BATCH_SIZE);
     expect(measureCalls).toBeGreaterThan(1000);
   });
 
-  it("grows canaryBatchSize when the initial batch still rounds to 0", async () => {
+  it("grows canaryBatchSize until p50 meets the 20× timerPrecision floor", async () => {
     let t = 1_000;
-    const strategies = {
-      canvas: {
-        name: "canvas" as const,
-        prepareForTexts: async (texts: string[]) => ({
-          prepareMs: 0,
-          measureAll: () => {
-            t += 0.002; // needs >500 calls to tick a 1 ms floor
-            return texts.map(() => 1);
-          },
-          teardown: () => {},
-        }),
-      },
-      "dom-batched": {
-        name: "dom-batched" as const,
-        prepareForTexts: async (texts: string[]) => ({
-          prepareMs: 0,
-          measureAll: () => texts.map(() => 1),
-        }),
-      },
-      "dom-thrashed": {
-        name: "dom-thrashed" as const,
-        prepareForTexts: async (texts: string[]) => ({
-          prepareMs: 0,
-          measureAll: () => texts.map(() => 1),
-        }),
-      },
-      pretext: {
-        name: "pretext" as const,
-        prepareForTexts: async (texts: string[]) => ({
-          prepareMs: 0,
-          measureAll: () => texts.map(() => 1),
-        }),
-      },
-    } as Record<BulkStrategyName, BulkStrategy>;
+    // 0.01 ms/op: batch 1000 → 10 ms (< 50), batch 8000 → 80 ms (>= 50).
+    const strategies = stubBulkStrategies((texts) => {
+      t += 0.01;
+      return texts.map(() => 1);
+    });
 
     const result = await runBulkCanary(
       {
         paragraphCount: 10,
-        canaryBatchSize: 16, // too small at 0.002 ms/op for a 1 ms floor
+        canaryBatchSize: 1000,
         iterations: 5,
         warmup: 1,
+        timerPrecisionMs: 1,
       },
       {
         strategies,
@@ -1333,8 +1309,81 @@ describe("runBulkCanary (AXV-760)", () => {
         now: () => Math.floor(t),
       },
     );
-    expect(result.p50).toBeGreaterThan(0);
-    expect(result.canaryBatchSize).toBeGreaterThan(16);
+
+    expect(result.p50).toBeGreaterThanOrEqual(bulkCanaryP50FloorMs(1));
+    expect(result.canaryBatchSize).toBeGreaterThan(1000);
+    expect(result.canaryBatchSize).toBe(8000);
+  });
+
+  it("reuses the settled start batch for the end canary without growing", async () => {
+    let t = 1_000;
+    const strategies = stubBulkStrategies((texts) => {
+      t += 0.01;
+      return texts.map(() => 1);
+    });
+    const deps = {
+      strategies,
+      waitForFonts: async () => {},
+      waitForIdle: async () => {},
+      now: () => Math.floor(t),
+    };
+
+    const start = await runBulkCanary(
+      {
+        paragraphCount: 10,
+        canaryBatchSize: 1000,
+        iterations: 5,
+        warmup: 1,
+        timerPrecisionMs: 1,
+        growBatchToFloor: true,
+      },
+      deps,
+    );
+    expect(start.canaryBatchSize).toBe(8000);
+
+    const end = await runBulkCanary(
+      {
+        paragraphCount: 10,
+        canaryBatchSize: start.canaryBatchSize,
+        iterations: 5,
+        warmup: 1,
+        timerPrecisionMs: 1,
+        growBatchToFloor: false,
+      },
+      deps,
+    );
+
+    expect(end.canaryBatchSize).toBe(start.canaryBatchSize);
+    expect(end.cell).toBe(start.cell);
+    expect(end.p50).toBeGreaterThan(0);
+  });
+
+  it("fails clearly when max batch still cannot reach the resolution floor", async () => {
+    let t = 1_000;
+    // Even batch 64 × 0.05 ms = 3.2 ms stays under the 50 ms floor.
+    const strategies = stubBulkStrategies((texts) => {
+      t += 0.05;
+      return texts.map(() => 1);
+    });
+
+    await expect(
+      runBulkCanary(
+        {
+          paragraphCount: 10,
+          canaryBatchSize: 16,
+          iterations: 3,
+          warmup: 1,
+          timerPrecisionMs: 1,
+          maxCanaryBatchSize: 64,
+        },
+        {
+          strategies,
+          waitForFonts: async () => {},
+          waitForIdle: async () => {},
+          now: () => Math.floor(t),
+        },
+      ),
+    ).rejects.toThrow(/below floor/);
   });
 });
 

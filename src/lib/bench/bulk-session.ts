@@ -38,8 +38,12 @@ import type {
 } from "./strategies/bulk-types";
 import { BULK_SCENARIOS, BULK_STRATEGY_NAMES } from "./strategies/bulk-types";
 import type { BenchSummary } from "./types";
-import type { PageEnv } from "./env";
-import { policySummary } from "../results/policy";
+import { measureTimerPrecisionMs, type PageEnv } from "./env";
+import {
+  BELOW_RESOLUTION_FACTOR,
+  belowResolutionThresholdMs,
+  policySummary,
+} from "../results/policy";
 
 export const bulkStrategyMap: Record<BulkStrategyName, BulkStrategy> = {
   "dom-batched": bulkDomBatchedStrategy,
@@ -1515,19 +1519,50 @@ export function buildBulkPageRunRecord(input: {
 
 /**
  * Bulk canary only (Mac runner). Timed bulk cells stay batchSize 1 (AXV-522).
- * The canary times a wall of many measureAll calls so start/end p50 stay >0 on
- * Firefox/Safari 1 ms timers and Chrome ~0.1 ms timers, where a single
- * canvas-first-render-n10 sample rounds to 0.
+ * The canary times a wall of many measureAll calls so start/end p50 stay well
+ * above browser timer resolution on Firefox/Safari 1 ms timers and Chrome
+ * ~0.1 ms timers, where a single canvas-first-render-n10 sample rounds to 0.
+ *
+ * AXV-765: grow the batch until p50 >= bulkCanaryP50FloorMs(timerPrecision),
+ * then reuse that batch for the end canary. A sub-resolution wall (e.g. 3 ms
+ * on a 1 ms Safari timer) makes a 2 ms tick look like 67% drift.
  */
 export const BULK_CANARY_DEFAULT_BATCH_SIZE = 1000;
 export const BULK_CANARY_DEFAULT_ITERATIONS = 50;
 export const BULK_CANARY_DEFAULT_WARMUP = 5;
-export const BULK_CANARY_MAX_BATCH_SIZE = 16_000;
+/**
+ * Upper bound while doubling toward the resolution floor. 262144 covers the
+ * Safari n10 case from exp02-matrix-20261209 (~3 ms at batch 1000 → ~50 ms
+ * near batch 17k) with room to spare, without multi-minute canary walls.
+ */
+export const BULK_CANARY_MAX_BATCH_SIZE = 262_144;
+/**
+ * Absolute headroom above the 20× timer-precision floor (AXV-765).
+ * On a 1 ms Safari timer, 20× is only 20 ms: one tick is 5% of p50, and the
+ * failed matrix swings (3→5 ms) are a 2 ms change. At 50 ms one tick is 2%
+ * and a 2 ms swing is 4%, under the 10% drift gate without a huge canary.
+ */
+export const BULK_CANARY_TARGET_P50_MS = 50;
+
+/** p50 floor for bulk canary: max(target headroom, 20 × timerPrecisionMs). */
+export function bulkCanaryP50FloorMs(timerPrecisionMs: number): number {
+  const precision = Number.isFinite(timerPrecisionMs) && timerPrecisionMs > 0 ? timerPrecisionMs : 1;
+  return Math.max(BULK_CANARY_TARGET_P50_MS, belowResolutionThresholdMs(precision));
+}
 
 export type BulkCanaryOpts = {
   paragraphCount?: number;
   /** measureAll calls per canary sample. Default 1000. Not used for timed bulk cells. */
   canaryBatchSize?: number;
+  /**
+   * When true (default), double canaryBatchSize until p50 meets the resolution
+   * floor. Set false for the end canary so it reuses the start batch exactly.
+   */
+  growBatchToFloor?: boolean;
+  /** Override measured performance.now() step (ms). Tests inject a 1 ms floor. */
+  timerPrecisionMs?: number;
+  /** Override BULK_CANARY_MAX_BATCH_SIZE (tests). */
+  maxCanaryBatchSize?: number;
   iterations?: number;
   warmup?: number;
   seed?: number;
@@ -1557,8 +1592,10 @@ export function bulkCanaryCellKey(paragraphCount: number, canaryBatchSize: numbe
 }
 
 /**
- * Measure a positive canary p50 for bulk campaigns. Uses canvas first-render only.
- * Grows canaryBatchSize when every batch wall rounds to 0 on a coarse timer.
+ * Measure a canary p50 for bulk campaigns. Uses canvas first-render only.
+ * By default grows canaryBatchSize (doubling) until p50 meets
+ * bulkCanaryP50FloorMs(timerPrecision). Pass growBatchToFloor: false to reuse
+ * a settled start-canary batch for the end bookend (AXV-765).
  */
 export async function runBulkCanary(
   opts: BulkCanaryOpts = {},
@@ -1575,6 +1612,15 @@ export async function runBulkCanary(
   const widthPx = opts.widthPx ?? 600;
   const vocabularySize =
     opts.vocabularySize ?? heapsVocabularySize(paragraphCount, BULK_FIXTURE_DEFAULTS.meanChars);
+  const growBatchToFloor = opts.growBatchToFloor !== false;
+  const maxBatch = Math.max(
+    1,
+    opts.maxCanaryBatchSize ?? BULK_CANARY_MAX_BATCH_SIZE,
+  );
+  // Injected now() (unit tests) skips the busy-wait probe; browsers measure.
+  const timerPrecisionMs =
+    opts.timerPrecisionMs ?? (deps.now ? 1 : measureTimerPrecisionMs());
+  const p50FloorMs = bulkCanaryP50FloorMs(timerPrecisionMs);
 
   await fonts();
   applyBulkCacheState("canvas", "cold");
@@ -1590,6 +1636,11 @@ export async function runBulkCanary(
 
   try {
     let canaryBatchSize = Math.max(1, opts.canaryBatchSize ?? BULK_CANARY_DEFAULT_BATCH_SIZE);
+    if (canaryBatchSize > maxBatch) {
+      throw new Error(
+        `bulk canary: canaryBatchSize ${canaryBatchSize} exceeds max ${maxBatch}`,
+      );
+    }
 
     const timeOneBatch = (batch: number): number => {
       const t0 = now();
@@ -1599,18 +1650,47 @@ export async function runBulkCanary(
       return now() - t0;
     };
 
-    // Warmup (discarded).
-    for (let i = 0; i < Math.max(1, warmup); i++) {
-      timeOneBatch(canaryBatchSize);
-    }
+    const warm = (batch: number) => {
+      for (let i = 0; i < Math.max(1, warmup); i++) {
+        timeOneBatch(batch);
+      }
+    };
 
-    while (canaryBatchSize <= BULK_CANARY_MAX_BATCH_SIZE) {
+    const measureAtBatch = (batch: number) => {
       const samples: number[] = [];
       for (let i = 0; i < iterations; i++) {
-        samples.push(timeOneBatch(canaryBatchSize));
+        samples.push(timeOneBatch(batch));
       }
-      const summary = summarize(samples);
-      if (summary.p50 > 0) {
+      return { samples, summary: summarize(samples) };
+    };
+
+    // Warmup (discarded).
+    warm(canaryBatchSize);
+
+    if (!growBatchToFloor) {
+      const { samples, summary } = measureAtBatch(canaryBatchSize);
+      if (!(summary.p50 > 0)) {
+        throw new Error(
+          `bulk canary: locked batch ${canaryBatchSize} still measured p50=${summary.p50} ` +
+            `for canvas-first-render-n${paragraphCount} (timerPrecisionMs=${timerPrecisionMs})`,
+        );
+      }
+      return {
+        cell: bulkCanaryCellKey(paragraphCount, canaryBatchSize),
+        p50: summary.p50,
+        canaryBatchSize,
+        paragraphCount,
+        samples,
+        nSamples: samples.length,
+        label: opts.label ?? null,
+      };
+    }
+
+    let lastP50 = 0;
+    while (canaryBatchSize <= maxBatch) {
+      const { samples, summary } = measureAtBatch(canaryBatchSize);
+      lastP50 = summary.p50;
+      if (summary.p50 >= p50FloorMs) {
         return {
           cell: bulkCanaryCellKey(paragraphCount, canaryBatchSize),
           p50: summary.p50,
@@ -1621,16 +1701,20 @@ export async function runBulkCanary(
           label: opts.label ?? null,
         };
       }
-      canaryBatchSize *= 2;
-      // Re-warm at the larger batch so the next loop is not cold.
-      for (let i = 0; i < Math.max(1, warmup); i++) {
-        timeOneBatch(canaryBatchSize);
+      const next = canaryBatchSize * 2;
+      if (next > maxBatch || next <= canaryBatchSize) {
+        break;
       }
+      canaryBatchSize = next;
+      // Re-warm at the larger batch so the next loop is not cold.
+      warm(canaryBatchSize);
     }
 
     throw new Error(
-      `bulk canary: could not measure a positive batch wall for canvas-first-render-n${paragraphCount} ` +
-        `(tried canaryBatchSize up to ${BULK_CANARY_MAX_BATCH_SIZE}; coarse timer?)`,
+      `bulk canary: p50 ${lastP50}ms below floor ${p50FloorMs}ms ` +
+        `(${BELOW_RESOLUTION_FACTOR}×timerPrecisionMs=${timerPrecisionMs}, ` +
+        `target=${BULK_CANARY_TARGET_P50_MS}ms) for canvas-first-render-n${paragraphCount} ` +
+        `at max canaryBatchSize ${maxBatch}`,
     );
   } finally {
     prepared.teardown?.();

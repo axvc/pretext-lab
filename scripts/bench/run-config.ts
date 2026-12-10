@@ -200,10 +200,13 @@ export function buildBulkCanaryOpts(input: {
   seed: number;
   label: string;
   canaryBatchSize?: number;
+  /** Default true. End canary passes false with the settled start batch (AXV-765). */
+  growBatchToFloor?: boolean;
   iterations?: number;
 }): {
   paragraphCount: number;
   canaryBatchSize: number;
+  growBatchToFloor: boolean;
   iterations: number;
   warmup: number;
   seed: number;
@@ -212,6 +215,7 @@ export function buildBulkCanaryOpts(input: {
   return {
     paragraphCount: input.paragraphCount,
     canaryBatchSize: input.canaryBatchSize ?? 1000,
+    growBatchToFloor: input.growBatchToFloor !== false,
     iterations: input.iterations ?? 50,
     warmup: Math.min(input.warmup, 200),
     seed: input.seed,

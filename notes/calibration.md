@@ -572,3 +572,15 @@ Pilot on a real consumer Mac mini M4 (`fa12a3c`, campaign `exp02-matrix-pilot-20
 - Re-layout cells hit the old 30 s **wall** with only ~13–14 s of timed samples (Firefox `dom-batched` re-layout N=5000 n=464; Firefox/Chrome `dom-thrashed` re-layout N=1000).
 
 Fix (AXV-764): fresh-page canary bookends; timed budget 30 s + wall cap 60 s with explicit `stopReason`.
+
+---
+
+## Stage note — Exp 02 canary timer floor AXV-765 (2026-12-10)
+
+Full matrix on a real consumer Mac mini M4 at `f49d12c` (campaign `exp02-matrix-20261209`, Safari/Chrome/Firefox, N 10/100/1000/5000/10000, warm, seed 526, R=3):
+
+- Firefox 3/3 and Chrome 3/3 passed `results:check`.
+- Safari failed 2 of 3 runs with `canary drift 66.7 percent exceeds 10`. Records showed `canary: {cell: "canvas-first-render-n10-canaryx1000", startP50: 3, endP50: 5}` (Safari, `timerPrecision` 1 ms). Firefox sat at `startP50: 9, endP50: 9`. The runner logged `warn: canary batch duration 3.00ms < 20 * timerPrecision (1ms)`.
+- Cause: canary paragraph count followed the smallest matrix N (`n10`), and `runBulkCanary` only doubled the batch while p50 rounded to 0, not until p50 cleared `20 × timerPrecisionMs`. A 2 ms change on a ~3 ms wall is a 67% drift. An earlier pilot with N ≥ 1000 took about 1 s and drift was ~2%.
+
+Fix (AXV-765): grow the canary batch (cap 262144) until p50 ≥ `max(50 ms, 20 × timerPrecisionMs)`; reuse that batch for the end canary on a fresh page; fail clearly if the max batch still cannot reach the floor. Drift threshold stays 10%.

@@ -1,102 +1,242 @@
 ---
 import LineChart from "@/components/charts/LineChart.astro";
-import type { Annotation, Series } from "@/components/charts/types";
+import type { Annotation, LineStyle, MarkerShape, Series } from "@/components/charts/types";
+import { findCrossings, formatCrossingN, notesForCrossingResult } from "@/lib/figures/breakeven";
+import {
+  EXP02_BROWSERS,
+  EXP02_CAMPAIGN_ID,
+  EXP02_RUNS_PER_BROWSER,
+  EXP02_STRATEGIES,
+  pointsFor,
+  type Exp02Browser,
+  type Exp02Strategy,
+  type MeasuredPoint,
+} from "@/lib/figures/exp02-measured";
+import { loadExp02Measured } from "@/lib/figures/load-exp02";
+import { paddedLogDomain } from "@/components/charts/lib/scale";
 
-// SYNTHETIC — every number below is an invented cost model, not a measurement.
-// Replaced by the measured JSON from AXV-528; the banner below is what that replacement removes.
-const N_VALUES = [10, 30, 100, 300, 1000, 3000, 10_000] as const;
+const measured = loadExp02Measured(EXP02_CAMPAIGN_ID);
+const firstRender = pointsFor(measured, { scenario: "first-render" });
+
+type StrategyStyle = {
+  label: string;
+  color: string;
+  lineStyle: LineStyle;
+  marker: MarkerShape;
+};
+
+const STRATEGY_STYLE: Record<Exp02Strategy, StrategyStyle> = {
+  pretext: {
+    label: "pretext",
+    color: "var(--color-accent)",
+    lineStyle: "solid",
+    marker: "circle",
+  },
+  "dom-batched": {
+    label: "dom-batched",
+    color: "var(--color-fg)",
+    lineStyle: "dashed",
+    marker: "square",
+  },
+  "dom-thrashed": {
+    label: "dom-thrashed",
+    color: "var(--color-muted)",
+    lineStyle: "dotted",
+    marker: "triangle",
+  },
+  canvas: {
+    label: "canvas",
+    color: "#d9c8a8",
+    lineStyle: "dashdot",
+    marker: "diamond",
+  },
+};
+
 const X_DOMAIN: [number, number] = [10, 10_000];
-const Y_DOMAIN: [number, number] = [1, 1000];
+const X_TICKS = [10, 100, 1000, 10_000];
 
-type Browser = "Chrome" | "Firefox" | "Safari";
-type Strategy = "DOM" | "Canvas" | "Pretext";
+const okYs = firstRender
+  .map((p) => p.amortizedUs)
+  .filter((y): y is number => y !== null && y > 0);
+const yDomain = paddedLogDomain(okYs);
 
-const BROWSERS: readonly Browser[] = ["Chrome", "Firefox", "Safari"] as const;
-const STRATEGIES: readonly Strategy[] = ["DOM", "Canvas", "Pretext"] as const;
-
-// Browser colors are intentionally overridden here: browser is panel identity,
-// while strategy is the primary comparison axis inside each panel.
-const STRATEGY_COLOR: Record<Strategy, string> = {
-  DOM: "var(--color-muted)",
-  Canvas: "#d9c8a8",
-  Pretext: "var(--color-accent)",
-};
-
-const BREAKEVEN_N: Record<Browser, number> = {
-  Chrome: 128,
-  Firefox: 134,
-  Safari: 141,
-};
-
-// Cost model per (strategy, browser): per-paragraph cost (µs) = bulk / N + perItem.
-const COST_MODEL: Record<
-  Strategy,
-  Record<Browser, { bulk: number; perItem: number }>
-> = {
-  DOM: {
-    Chrome: { bulk: 200, perItem: 25 },
-    Firefox: { bulk: 220, perItem: 28 },
-    Safari: { bulk: 280, perItem: 35 },
-  },
-  Canvas: {
-    Chrome: { bulk: 1000, perItem: 15 },
-    Firefox: { bulk: 1200, perItem: 18 },
-    Safari: { bulk: 800, perItem: 14 },
-  },
-  Pretext: {
-    Chrome: { bulk: 3000, perItem: 3 },
-    Firefox: { bulk: 3500, perItem: 3.5 },
-    Safari: { bulk: 4500, perItem: 5 },
-  },
-};
-
-function costAt(strategy: Strategy, browser: Browser, n: number): number {
-  const { bulk, perItem } = COST_MODEL[strategy][browser];
-  return bulk / n + perItem;
+function seriesForBrowser(browser: Exp02Browser): Series[] {
+  return EXP02_STRATEGIES.map((strategy) => {
+    const style = STRATEGY_STYLE[strategy];
+    const points = pointsFor(firstRender, { scenario: "first-render", browser, strategy }).map(
+      (point) => ({
+        x: point.n,
+        y: point.amortizedUs,
+      }),
+    );
+    return {
+      id: `${browser}-${strategy}`,
+      label: style.label,
+      color: style.color,
+      lineStyle: style.lineStyle,
+      strokeWidth: 2,
+      marker: style.marker,
+      points,
+    };
+  });
 }
 
-const panels = BROWSERS.map((browser) => {
-  const breakevenN = BREAKEVEN_N[browser];
-  const series: Series[] = STRATEGIES.map((strategy) => ({
-    id: `${browser}-${strategy}`,
-    label: strategy,
-    color: STRATEGY_COLOR[strategy],
-    lineStyle: "solid",
-    strokeWidth: 2,
-    points: N_VALUES.map((n) => ({ x: n, y: costAt(strategy, browser, n) })),
+function crossingSeries(points: MeasuredPoint[]) {
+  return points.map((point) => ({
+    n: point.n,
+    value: point.amortizedUs,
   }));
-  const annotations: Annotation[] = [
-    {
-      x: breakevenN,
-      y: costAt("Pretext", browser, breakevenN),
-      label: `N = ${breakevenN}`,
-      color: "var(--color-accent)",
-    },
-  ];
+}
 
-  return { browser, series, annotations };
+function interpolateYAtN(points: MeasuredPoint[], n: number): number | null {
+  const ok = points
+    .filter((p) => p.amortizedUs !== null && p.amortizedUs > 0)
+    .sort((a, b) => a.n - b.n);
+  if (ok.length === 0) return null;
+  if (n <= ok[0]!.n) return ok[0]!.amortizedUs;
+  if (n >= ok[ok.length - 1]!.n) return ok[ok.length - 1]!.amortizedUs;
+
+  for (let i = 0; i < ok.length - 1; i++) {
+    const a = ok[i]!;
+    const b = ok[i + 1]!;
+    if (n < a.n || n > b.n) continue;
+    if (a.amortizedUs === null || b.amortizedUs === null) return null;
+    const t =
+      (Math.log(n) - Math.log(a.n)) / (Math.log(b.n) - Math.log(a.n));
+    const logY =
+      Math.log(a.amortizedUs) + t * (Math.log(b.amortizedUs) - Math.log(a.amortizedUs));
+    return Math.exp(logY);
+  }
+  return null;
+}
+
+function annotationsForBrowser(browser: Exp02Browser): {
+  annotations: Annotation[];
+  notes: string[];
+} {
+  const pretext = pointsFor(firstRender, {
+    scenario: "first-render",
+    browser,
+    strategy: "pretext",
+  });
+  const annotations: Annotation[] = [];
+  const notes: string[] = [];
+  const shortBaseline: Record<"dom-batched" | "dom-thrashed", string> = {
+    "dom-batched": "batched",
+    "dom-thrashed": "thrashed",
+  };
+
+  for (const baseline of ["dom-batched", "dom-thrashed"] as const) {
+    const baselinePoints = pointsFor(firstRender, {
+      scenario: "first-render",
+      browser,
+      strategy: baseline,
+    });
+    const result = findCrossings(
+      crossingSeries(pretext),
+      crossingSeries(baselinePoints),
+    );
+
+    // Chart markers only for pretext-below. pretext-above is caption-only.
+    if (result.kind === "crossings") {
+      const below = result.crossings.filter((c) => c.direction === "pretext-below");
+      for (const crossing of below) {
+        const y = interpolateYAtN(pretext, crossing.n);
+        if (y === null) continue;
+        const slot = annotations.length;
+        annotations.push({
+          x: crossing.n,
+          y,
+          label: `${formatCrossingN(crossing.n)} ${shortBaseline[baseline]}`,
+          color: "var(--color-accent)",
+          // Alternate above/below so nearby Firefox crossings stay readable.
+          labelSide: slot % 2 === 0 ? "above" : "below",
+        });
+      }
+    }
+
+    notes.push(...notesForCrossingResult(browser, baseline, result));
+  }
+
+  return { annotations, notes };
+}
+
+const gapNotes: string[] = [];
+for (const point of firstRender) {
+  if (point.status === "below-resolution") {
+    gapNotes.push(
+      `${point.browser} ${point.strategy} at N = ${point.n} is not plotted: prepare and layout p50 were both recorded as 0 ms, below the timer step.`,
+    );
+  } else if (point.status === "no-samples") {
+    const reason = point.stopReason === "wall-cap" ? "wall-cap" : point.stopReason ?? "no samples";
+    gapNotes.push(
+      `${point.browser} ${point.strategy} at N = ${point.n} is not plotted (${reason}).`,
+    );
+  }
+}
+
+const panels = EXP02_BROWSERS.map((browser) => {
+  const { annotations, notes } = annotationsForBrowser(browser);
+  return {
+    browser,
+    series: seriesForBrowser(browser),
+    annotations,
+    notes,
+  };
 });
 
-const legendItems = STRATEGIES.map((strategy) => ({
-  label: strategy,
-  color: STRATEGY_COLOR[strategy],
+const legendItems = EXP02_STRATEGIES.map((strategy) => ({
+  strategy,
+  ...STRATEGY_STYLE[strategy],
 }));
+
+const figureNotes = [
+  ...new Set([
+    ...gapNotes,
+    ...panels.flatMap((panel) => panel.notes),
+  ]),
+];
 ---
 
 <figure class="amortization-curve">
-  <p class="amortization-curve__synthetic" role="note">
-    Synthetic placeholder data — this curve is an invented cost model, not a measurement. Real
-    numbers land with the bulk measurement matrix.
-  </p>
-
   <div class="amortization-curve__legend" aria-label="Strategy legend">
     {
       legendItems.map((item) => (
         <div class="amortization-curve__legend-item">
-          <span
+          <svg
             class="amortization-curve__legend-swatch"
-            style={`--swatch-color: ${item.color}`}
-          />
+            viewBox="0 0 40 12"
+            aria-hidden="true"
+          >
+            <line
+              x1="2"
+              y1="6"
+              x2="38"
+              y2="6"
+              stroke={item.color}
+              stroke-width="2"
+              stroke-dasharray={
+                item.lineStyle === "dashed"
+                  ? "6 4"
+                  : item.lineStyle === "dotted"
+                    ? "1 5"
+                    : item.lineStyle === "dashdot"
+                      ? "8 3 2 3"
+                      : undefined
+              }
+            />
+            {
+              item.marker === "circle" ? (
+                <circle cx="20" cy="6" r="3.2" fill={item.color} />
+              ) : item.marker === "square" ? (
+                <rect x="16.5" y="2.5" width="7" height="7" fill={item.color} />
+              ) : item.marker === "triangle" ? (
+                <path d="M20 1.5 L26 10.5 L14 10.5 Z" fill={item.color} />
+              ) : (
+                <path d="M20 1.5 L26 6 L20 10.5 L14 6 Z" fill={item.color} />
+              )
+            }
+          </svg>
           <span>{item.label}</span>
         </div>
       ))
@@ -105,7 +245,7 @@ const legendItems = STRATEGIES.map((strategy) => ({
 
   <div class="amortization-curve__panels">
     {
-      panels.map((panel, index) => (
+      panels.map((panel) => (
         <div class="amortization-curve__panel">
           <LineChart
             title={panel.browser}
@@ -115,35 +255,41 @@ const legendItems = STRATEGIES.map((strategy) => ({
             xLabel="N (paragraphs)"
             yLabel="per-paragraph cost (µs)"
             xDomain={X_DOMAIN}
-            yDomain={Y_DOMAIN}
-            xTicks={[10, 100, 1000, 10_000]}
+            yDomain={yDomain}
+            xTicks={X_TICKS}
             annotations={panel.annotations}
-            showYAxisLabels={index === 0}
-            width={220}
-            height={300}
+            showYAxisLabels={true}
+            width={240}
+            height={320}
           />
         </div>
       ))
     }
   </div>
+
+  <figcaption class="amortization-curve__caption">
+    <p class="amortization-curve__source">
+      Campaign {EXP02_CAMPAIGN_ID}: median of {EXP02_RUNS_PER_BROWSER} accepted runs per
+      browser on a real consumer Mac mini M4. First-render amortized cost is (prepareMs +
+      p50) / N, shown in microseconds. Values are computed from committed records in
+      results/runs/02-bulk-harness at build time.
+    </p>
+    {
+      figureNotes.length > 0 && (
+        <ul class="amortization-curve__notes">
+          {figureNotes.map((note) => (
+            <li>{note}</li>
+          ))}
+        </ul>
+      )
+    }
+  </figcaption>
 </figure>
 
 <style>
   .amortization-curve {
     margin: 1.5rem 0 2.5rem;
     width: 100%;
-  }
-
-  .amortization-curve__synthetic {
-    margin: 0 0 18px;
-    padding: 10px 12px;
-    border: 1px dashed var(--color-error, #c4633b);
-    color: var(--color-error, #c4633b);
-    font-family: var(--font-mono);
-    font-size: 12px;
-    line-height: 1.5;
-    text-transform: uppercase;
-    letter-spacing: 0.06em;
   }
 
   .amortization-curve__legend {
@@ -165,10 +311,9 @@ const legendItems = STRATEGIES.map((strategy) => ({
   }
 
   .amortization-curve__legend-swatch {
-    display: inline-block;
-    width: 28px;
-    height: 0;
-    border-top: 2px solid var(--swatch-color);
+    width: 40px;
+    height: 12px;
+    flex: 0 0 auto;
   }
 
   .amortization-curve__panels {
@@ -180,5 +325,33 @@ const legendItems = STRATEGIES.map((strategy) => ({
   .amortization-curve__panel {
     flex: 1 1 0;
     min-width: 0;
+  }
+
+  .amortization-curve__caption {
+    margin-top: 14px;
+    color: var(--color-muted);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  .amortization-curve__source {
+    margin: 0;
+  }
+
+  .amortization-curve__notes {
+    margin: 10px 0 0;
+    padding-left: 1.1rem;
+  }
+
+  .amortization-curve__notes li {
+    margin: 0.25rem 0;
+  }
+
+  @media (max-width: 720px) {
+    .amortization-curve__panels {
+      flex-direction: column;
+      gap: 12px;
+    }
   }
 </style>

@@ -1,5 +1,5 @@
 ---
-import type { LineChartProps, LineStyle, SeriesPoint } from "./types";
+import type { LineChartProps, LineStyle, MarkerShape, SeriesPoint } from "./types";
 import {
   logTicks,
   makeScale,
@@ -26,12 +26,15 @@ const {
   annotations = [],
 } = Astro.props;
 
-const PAD = { top: 24, right: 28, bottom: 56, left: 76 } as const;
+// Extra right pad leaves room for annotation labels inside narrow panels.
+const PAD = { top: 24, right: 52, bottom: 56, left: 76 } as const;
 const plotW = width - PAD.left - PAD.right;
 const plotH = height - PAD.top - PAD.bottom;
 
 const allX = series.flatMap((s) => s.points.map((p) => p.x));
-const allY = series.flatMap((s) => s.points.map((p) => p.y));
+const allY = series.flatMap((s) =>
+  s.points.map((p) => p.y).filter((y): y is number => y !== null && Number.isFinite(y)),
+);
 
 function domainFromTicks(ticks: number[]): [number, number] {
   return [Math.min(...ticks), Math.max(...ticks)];
@@ -72,20 +75,66 @@ function formatTick(value: number): string {
   return value.toPrecision(2);
 }
 
+/** Split at null y so gaps break the path instead of connecting across. */
+function segmentsFor(points: SeriesPoint[]): SeriesPoint[][] {
+  const segments: SeriesPoint[][] = [];
+  let current: SeriesPoint[] = [];
+  for (const point of points) {
+    if (point.y === null) {
+      if (current.length > 0) {
+        segments.push(current);
+        current = [];
+      }
+      continue;
+    }
+    current.push(point);
+  }
+  if (current.length > 0) segments.push(current);
+  return segments;
+}
+
 function pathFor(points: SeriesPoint[]): string {
   return points
-    .map(
-      (p, i) =>
-        `${i === 0 ? "M" : "L"} ${xs(p.x).toFixed(2)} ${ys(p.y).toFixed(2)}`,
-    )
+    .map((p, i) => {
+      const y = p.y;
+      if (y === null) return "";
+      return `${i === 0 ? "M" : "L"} ${xs(p.x).toFixed(2)} ${ys(y).toFixed(2)}`;
+    })
+    .filter(Boolean)
     .join(" ");
 }
 
 function dashArray(style: LineStyle): string | undefined {
   if (style === "dashed") return "6 4";
   if (style === "dotted") return "1 5";
+  if (style === "dashdot") return "8 3 2 3";
   return undefined;
 }
+
+function markerPath(shape: MarkerShape, cx: number, cy: number, size = 3.5): string {
+  switch (shape) {
+    case "circle":
+      return "";
+    case "square": {
+      const h = size;
+      return `M ${(cx - h).toFixed(2)} ${(cy - h).toFixed(2)} h ${(h * 2).toFixed(2)} v ${(h * 2).toFixed(2)} h ${(-h * 2).toFixed(2)} Z`;
+    }
+    case "triangle": {
+      const h = size * 1.2;
+      return `M ${cx.toFixed(2)} ${(cy - h).toFixed(2)} L ${(cx + h).toFixed(2)} ${(cy + h * 0.7).toFixed(2)} L ${(cx - h).toFixed(2)} ${(cy + h * 0.7).toFixed(2)} Z`;
+    }
+    case "diamond": {
+      const h = size * 1.1;
+      return `M ${cx.toFixed(2)} ${(cy - h).toFixed(2)} L ${(cx + h).toFixed(2)} ${cy.toFixed(2)} L ${cx.toFixed(2)} ${(cy + h).toFixed(2)} L ${(cx - h).toFixed(2)} ${cy.toFixed(2)} Z`;
+    }
+  }
+}
+
+const renderedSeries = series.map((s) => ({
+  ...s,
+  segments: segmentsFor(s.points),
+  plotted: s.points.filter((p): p is SeriesPoint & { y: number } => p.y !== null),
+}));
 ---
 
 <svg
@@ -212,43 +261,97 @@ function dashArray(style: LineStyle): string | undefined {
 
   <g class="line-chart__series">
     {
-      series.map((s) => (
-        <path
-          d={pathFor(s.points)}
-          stroke={s.color}
-          stroke-width={s.strokeWidth ?? 1.5}
-          stroke-dasharray={dashArray(s.lineStyle)}
-          fill="none"
-          stroke-linejoin="round"
-          stroke-linecap="round"
-          data-series-id={s.id}
-        >
-          <title>{s.label}</title>
-        </path>
+      renderedSeries.map((s) => (
+        <g data-series-id={s.id}>
+          {s.segments.map((segment) => (
+            <path
+              d={pathFor(segment)}
+              stroke={s.color}
+              stroke-width={s.strokeWidth ?? 1.5}
+              stroke-dasharray={dashArray(s.lineStyle)}
+              fill="none"
+              stroke-linejoin="round"
+              stroke-linecap="round"
+            >
+              <title>{s.label}</title>
+            </path>
+          ))}
+          {s.marker &&
+            s.plotted.map((p) => {
+              const cx = xs(p.x);
+              const cy = ys(p.y);
+              if (s.marker === "circle") {
+                return (
+                  <circle
+                    cx={cx}
+                    cy={cy}
+                    r={3.2}
+                    fill={s.color}
+                    stroke="var(--color-bg, #111)"
+                    stroke-width={0.75}
+                  />
+                );
+              }
+              return (
+                <path
+                  d={markerPath(s.marker!, cx, cy)}
+                  fill={s.color}
+                  stroke="var(--color-bg, #111)"
+                  stroke-width={0.75}
+                />
+              );
+            })}
+        </g>
       ))
     }
   </g>
 
   <g class="line-chart__annotations">
     {
-      annotations.map((a) => (
-        <g>
-          <circle
-            cx={xs(a.x)}
-            cy={ys(a.y)}
-            r={3.5}
-            fill={a.color ?? "var(--color-accent)"}
-          />
-          <text
-            x={xs(a.x) + 8}
-            y={ys(a.y) - 8}
-            class="line-chart__annotation-label"
-            fill={a.color ?? "var(--color-accent)"}
-          >
-            {a.label}
-          </text>
-        </g>
-      ))
+      annotations.map((a) => {
+        const cx = xs(a.x);
+        const cy = ys(a.y);
+        const nearRight = cx > PAD.left + plotW * 0.62;
+        const side =
+          a.labelSide ?? (nearRight ? "left" : "right");
+        let labelX = cx + 8;
+        let labelY = cy - 8;
+        let anchor: "start" | "end" | "middle" = "start";
+        if (side === "left") {
+          labelX = cx - 8;
+          anchor = "end";
+        } else if (side === "right") {
+          labelX = cx + 8;
+          anchor = "start";
+        } else if (side === "above") {
+          labelX = cx;
+          labelY = cy - 12;
+          anchor = "middle";
+        } else if (side === "below") {
+          labelX = cx;
+          labelY = cy + 16;
+          anchor = "middle";
+        }
+        return (
+          <g>
+            <circle
+              cx={cx}
+              cy={cy}
+              r={3.5}
+              fill={a.color ?? "var(--color-accent)"}
+            />
+            <text
+              x={labelX}
+              y={labelY}
+              text-anchor={anchor}
+              class="line-chart__annotation-label"
+              fill={a.color ?? "var(--color-accent)"}
+            >
+              {a.label}
+            </text>
+          </g>
+        );
+      })
     }
   </g>
 </svg>

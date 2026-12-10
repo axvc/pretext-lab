@@ -1,9 +1,11 @@
 export type ScaleType = "linear" | "log";
-export type LineStyle = "solid" | "dashed" | "dotted";
+export type LineStyle = "solid" | "dashed" | "dotted" | "dashdot";
+export type MarkerShape = "circle" | "square" | "triangle" | "diamond";
 
 export interface SeriesPoint {
   x: number;
-  y: number;
+  /** Null breaks the line (gap). Never plot a gap as y = 0. */
+  y: number | null;
 }
 
 export interface Series {
@@ -13,6 +15,8 @@ export interface Series {
   color: string;
   lineStyle: LineStyle;
   strokeWidth?: number;
+  /** Optional marker drawn at each non-null point. */
+  marker?: MarkerShape;
 }
 
 export interface Annotation {
@@ -20,6 +24,8 @@ export interface Annotation {
   y: number;
   label: string;
   color?: string;
+  /** Prefer label placement when several annotations crowd a panel. */
+  labelSide?: "left" | "right" | "above" | "below";
 }
 
 export interface LineChartProps {

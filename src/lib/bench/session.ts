@@ -97,20 +97,42 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-export function waitForIdle(): Promise<void> {
+/**
+ * Cap for requestIdleCallback so a page that never goes "idle" (Safari after a
+ * long sync burst, locked screen, background tab) cannot hang the bench forever.
+ * AXV-767: Safari 27 hung in estimateBulkBudgets with WebContent at ~0% CPU and
+ * the main thread in mach_msg when rIC was scheduled with no timeout after the
+ * heavier primed start canary on the same page.
+ */
+export const WAIT_FOR_IDLE_TIMEOUT_MS = 500;
+
+export function waitForIdle(timeoutMs: number = WAIT_FOR_IDLE_TIMEOUT_MS): Promise<void> {
   return new Promise((resolve) => {
     if (typeof window === "undefined") {
       setTimeout(resolve, 0);
       return;
     }
+    let settled = false;
+    const done = () => {
+      if (settled) return;
+      settled = true;
+      resolve();
+    };
     const idleWindow = window as Window & {
-      requestIdleCallback?: (callback: () => void) => number;
+      requestIdleCallback?: (
+        callback: () => void,
+        opts?: { timeout: number },
+      ) => number;
     };
     if (idleWindow.requestIdleCallback) {
-      idleWindow.requestIdleCallback(() => resolve());
+      const timeout = Math.max(0, timeoutMs);
+      idleWindow.requestIdleCallback(() => done(), { timeout });
+      // Some WebKit builds have delayed or flaky rIC timeout delivery; keep a
+      // hard timer so the session always progresses.
+      window.setTimeout(done, timeout + 50);
       return;
     }
-    window.setTimeout(resolve, 0);
+    window.setTimeout(done, 0);
   });
 }
 

@@ -1549,19 +1549,21 @@ export const BULK_CANARY_MAX_BATCH_SIZE = 262_144;
  */
 export const BULK_CANARY_TARGET_P50_MS = 50;
 /**
- * AXV-767: one discarded full measure (primer) before the reported canary call
- * on each fresh page. Warmup iterations alone do not clear Safari's first-call
- * regime; a completed measureAtBatch does.
+ * AXV-767: one discarded full canary measurement (primerCalls × iterations
+ * batch walls) before the reported canary measurement on each fresh page.
+ * Warmup iterations alone do not clear Safari's first-call regime; a completed
+ * measureAtBatch of `iterations` samples does.
  */
 export const BULK_CANARY_PRIMER_CALLS = 1;
 /**
  * Preferred measured canary wall after priming (AXV-767). The hard floor stays
  * BULK_CANARY_TARGET_P50_MS via bulkCanaryP50FloorMs. Calibration then prefers
- * about 2× that target on the primed call so a steady-state wall that only
- * barely clears 50 ms (Safari about 51 ms at batch 16000) takes one more
- * octave (about 100 ms at 32000). Browser-agnostic; not a Safari hardcode.
+ * about 75 ms on the primed call so a steady-state wall that only barely
+ * clears 50 ms (Safari about 51 ms at batch 16000) takes one more octave
+ * (about 100 ms at 32000), without sitting so close to 100 ms that noise flips
+ * the next run to batch 64000. Browser-agnostic; not a Safari hardcode.
  */
-export const BULK_CANARY_PREFERRED_P50_MS = 2 * BULK_CANARY_TARGET_P50_MS;
+export const BULK_CANARY_PREFERRED_P50_MS = 75;
 
 /** p50 floor for bulk canary: max(target headroom, 20 × timerPrecisionMs). */
 export function bulkCanaryP50FloorMs(timerPrecisionMs: number): number {

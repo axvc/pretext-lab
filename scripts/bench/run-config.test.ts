@@ -134,6 +134,7 @@ describe("bulk plan helpers", () => {
     expect(opts).toMatchObject({
       paragraphCount: 10,
       canaryBatchSize: 1000,
+      growBatchToFloor: true,
       iterations: 50,
       warmup: 5,
       seed: 7,

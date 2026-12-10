@@ -120,6 +120,40 @@ describe("RunRecord schema", () => {
     expect(parseRunRecord(runRecord()).ok).toBe(true);
   });
 
+  it("accepts canary records without primer fields (pre-AXV-767)", () => {
+    const record = runRecord({
+      canary: { cell: "canvas-first-render-n10-canaryx16000", startP50: 65, endP50: 69 },
+    });
+    expect(record.canary).toEqual({
+      cell: "canvas-first-render-n10-canaryx16000",
+      startP50: 65,
+      endP50: 69,
+    });
+    expect(parseRunRecord(record).ok).toBe(true);
+  });
+
+  it("accepts optional canary primer diagnostics (AXV-767)", () => {
+    const record = runRecord({
+      canary: {
+        cell: "canvas-first-render-n10-canaryx32000",
+        startP50: 102,
+        endP50: 103,
+        primerCalls: 1,
+        startPrimerP50: 128,
+        endPrimerP50: 130,
+      },
+    });
+    const parsed = parseRunRecord(record);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.canary).toMatchObject({
+        primerCalls: 1,
+        startPrimerP50: 128,
+        endPrimerP50: 130,
+      });
+    }
+  });
+
   it("still parses schemaVersion 1 records with only requested/resolved font fields", () => {
     const record = runRecord();
     record.host.font = { requested: "Inter", resolved: true };

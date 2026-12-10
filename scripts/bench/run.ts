@@ -282,6 +282,8 @@ type BulkCanaryPageResult = {
   canaryBatchSize: number;
   paragraphCount: number;
   nSamples: number;
+  primerCalls: number;
+  primerP50: number;
 };
 
 async function runBulkCanaryPage(
@@ -307,6 +309,12 @@ async function runBulkCanaryPage(
   if (!(canary.p50 > 0)) {
     throw new Error(
       `bulk canary p50 must be >0 (got ${canary.p50}); cell=${canary.cell} batch=${canary.canaryBatchSize}`,
+    );
+  }
+  if (!(canary.primerCalls >= 1) || !(canary.primerP50 > 0)) {
+    throw new Error(
+      `bulk canary primer missing or invalid ` +
+        `(primerCalls=${canary.primerCalls}, primerP50=${canary.primerP50}); cell=${canary.cell}`,
     );
   }
   return canary;
@@ -842,6 +850,9 @@ Bulk smoke:
             let canaryCell = "canvas-5000";
             let startP50: number;
             let endP50: number;
+            let canaryPrimerCalls: number | undefined;
+            let startPrimerP50: number | undefined;
+            let endPrimerP50: number | undefined;
             let page: Record<string, unknown>;
             const budgetWarnings: string[] = [];
             /** Bulk canary p50 is already a batch wall; Exp 01 multiplies p50 × batchSize. */
@@ -900,7 +911,8 @@ Bulk smoke:
                   settledCanaryBatchSize = canaryStart.canaryBatchSize;
                   console.log(
                     `bulk canary start: cell=${canaryStart.cell} p50=${canaryStart.p50.toFixed(3)}ms ` +
-                      `batch=${canaryStart.canaryBatchSize} n=${canaryStart.nSamples}`,
+                      `batch=${canaryStart.canaryBatchSize} n=${canaryStart.nSamples} ` +
+                      `primerCalls=${canaryStart.primerCalls} primerP50=${canaryStart.primerP50.toFixed(3)}ms`,
                   );
                   return canaryStart;
                 },
@@ -938,7 +950,8 @@ Bulk smoke:
                   });
                   console.log(
                     `bulk canary end: cell=${canaryEnd.cell} p50=${canaryEnd.p50.toFixed(3)}ms ` +
-                      `batch=${canaryEnd.canaryBatchSize}`,
+                      `batch=${canaryEnd.canaryBatchSize} ` +
+                      `primerCalls=${canaryEnd.primerCalls} primerP50=${canaryEnd.primerP50.toFixed(3)}ms`,
                   );
                   return canaryEnd;
                 },
@@ -947,12 +960,19 @@ Bulk smoke:
               canaryCell = bookends.start.cell;
               startP50 = bookends.start.p50;
               canaryBatchWallMs = bookends.start.p50;
+              canaryPrimerCalls = bookends.start.primerCalls;
+              startPrimerP50 = bookends.start.primerP50;
               if (bookends.end.cell !== canaryCell) {
                 throw new Error(
                   `bulk canary cell mismatch: start ${canaryCell} vs end ${bookends.end.cell}`,
                 );
               }
               endP50 = bookends.end.p50;
+              endPrimerP50 = bookends.end.primerP50;
+              if (bookends.end.primerCalls !== canaryPrimerCalls) {
+                // Both bookends use the same primer count; keep start's value if they agree.
+                canaryPrimerCalls = Math.max(canaryPrimerCalls, bookends.end.primerCalls);
+              }
               page = bookends.page;
             } else {
               const canaryOpts: RunOptsPage = {
@@ -1083,7 +1103,14 @@ Bulk smoke:
 
             const record = buildRunRecord({
               page: page as never,
-              canary: { cell: canaryCell, startP50, endP50 },
+              canary: {
+                cell: canaryCell,
+                startP50,
+                endP50,
+                ...(canaryPrimerCalls !== undefined ? { primerCalls: canaryPrimerCalls } : {}),
+                ...(startPrimerP50 !== undefined ? { startPrimerP50 } : {}),
+                ...(endPrimerP50 !== undefined ? { endPrimerP50 } : {}),
+              },
               host: {
                 snapshot: beforeHost,
                 machineLabel,

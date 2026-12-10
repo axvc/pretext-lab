@@ -1548,6 +1548,20 @@ export const BULK_CANARY_MAX_BATCH_SIZE = 262_144;
  * and a 2 ms swing is 4%, under the 10% drift gate without a huge canary.
  */
 export const BULK_CANARY_TARGET_P50_MS = 50;
+/**
+ * AXV-767: one discarded full measure (primer) before the reported canary call
+ * on each fresh page. Warmup iterations alone do not clear Safari's first-call
+ * regime; a completed measureAtBatch does.
+ */
+export const BULK_CANARY_PRIMER_CALLS = 1;
+/**
+ * Preferred measured canary wall after priming (AXV-767). The hard floor stays
+ * BULK_CANARY_TARGET_P50_MS via bulkCanaryP50FloorMs. Calibration then prefers
+ * about 2× that target on the primed call so a steady-state wall that only
+ * barely clears 50 ms (Safari about 51 ms at batch 16000) takes one more
+ * octave (about 100 ms at 32000). Browser-agnostic; not a Safari hardcode.
+ */
+export const BULK_CANARY_PREFERRED_P50_MS = 2 * BULK_CANARY_TARGET_P50_MS;
 
 /** p50 floor for bulk canary: max(target headroom, 20 × timerPrecisionMs). */
 export function bulkCanaryP50FloorMs(timerPrecisionMs: number): number {
@@ -1555,13 +1569,19 @@ export function bulkCanaryP50FloorMs(timerPrecisionMs: number): number {
   return Math.max(BULK_CANARY_TARGET_P50_MS, belowResolutionThresholdMs(precision));
 }
 
+/** Calibration stop for the primed (reported) canary call: max(floor, preferred). */
+export function bulkCanaryCalibrateUntilMs(timerPrecisionMs: number): number {
+  return Math.max(bulkCanaryP50FloorMs(timerPrecisionMs), BULK_CANARY_PREFERRED_P50_MS);
+}
+
 export type BulkCanaryOpts = {
   paragraphCount?: number;
   /** measureAll calls per canary sample. Default 1000. Not used for timed bulk cells. */
   canaryBatchSize?: number;
   /**
-   * When true (default), double canaryBatchSize until p50 meets the resolution
-   * floor. Set false for the end canary so it reuses the start batch exactly.
+   * When true (default), double canaryBatchSize until the primed p50 meets the
+   * calibration target. Set false for the end canary so it reuses the start
+   * batch exactly (still runs a primer before the measured call).
    */
   growBatchToFloor?: boolean;
   /** Override measured performance.now() step (ms). Tests inject a 1 ms floor. */
@@ -1581,7 +1601,7 @@ export type BulkCanaryResult = {
   /** e.g. canvas-first-render-n10-canaryx1000 */
   cell: string;
   /**
-   * Median wall ms of one canary batch (canaryBatchSize × measureAll).
+   * Median wall ms of the measured (post-primer) canary batch.
    * Not amortized; must be >0 for CanarySchema.
    */
   p50: number;
@@ -1590,6 +1610,10 @@ export type BulkCanaryResult = {
   samples: number[];
   nSamples: number;
   label: string | null;
+  /** Discarded full canary calls before the measured call (AXV-767). */
+  primerCalls: number;
+  /** p50 of the discarded primer measure (diagnostics). */
+  primerP50: number;
 };
 
 export function bulkCanaryCellKey(paragraphCount: number, canaryBatchSize: number): string {
@@ -1598,9 +1622,12 @@ export function bulkCanaryCellKey(paragraphCount: number, canaryBatchSize: numbe
 
 /**
  * Measure a canary p50 for bulk campaigns. Uses canvas first-render only.
- * By default grows canaryBatchSize (doubling) until p50 meets
- * bulkCanaryP50FloorMs(timerPrecision). Pass growBatchToFloor: false to reuse
- * a settled start-canary batch for the end bookend (AXV-765).
+ *
+ * AXV-767: on this page, discard one full canary measure (primer), then take
+ * the measured call. Start canaries grow the batch using that primed reading
+ * until p50 meets bulkCanaryCalibrateUntilMs (floor with preferred headroom).
+ * Pass growBatchToFloor: false to reuse a settled start-canary batch for the
+ * end bookend (AXV-765); the end path still primers once before measuring.
  */
 export async function runBulkCanary(
   opts: BulkCanaryOpts = {},
@@ -1626,6 +1653,7 @@ export async function runBulkCanary(
   const timerPrecisionMs =
     opts.timerPrecisionMs ?? (deps.now ? 1 : measureTimerPrecisionMs());
   const p50FloorMs = bulkCanaryP50FloorMs(timerPrecisionMs);
+  const calibrateUntilMs = bulkCanaryCalibrateUntilMs(timerPrecisionMs);
 
   await fonts();
   applyBulkCacheState("canvas", "cold");
@@ -1669,42 +1697,56 @@ export async function runBulkCanary(
       return { samples, summary: summarize(samples) };
     };
 
-    // Warmup (discarded).
+    /** Discard one full measure, then return the second (primed) measure. */
+    const measurePrimed = (batch: number) => {
+      const primer = measureAtBatch(batch);
+      const measured = measureAtBatch(batch);
+      return { primer, measured };
+    };
+
+    const toResult = (
+      batch: number,
+      measured: ReturnType<typeof measureAtBatch>,
+      primerP50: number,
+    ): BulkCanaryResult => ({
+      cell: bulkCanaryCellKey(paragraphCount, batch),
+      p50: measured.summary.p50,
+      canaryBatchSize: batch,
+      paragraphCount,
+      samples: measured.samples,
+      nSamples: measured.samples.length,
+      label: opts.label ?? null,
+      primerCalls: BULK_CANARY_PRIMER_CALLS,
+      primerP50,
+    });
+
+    // Warmup (discarded). Does not replace the AXV-767 primer.
     warm(canaryBatchSize);
 
     if (!growBatchToFloor) {
-      const { samples, summary } = measureAtBatch(canaryBatchSize);
-      if (!(summary.p50 > 0)) {
+      const { primer, measured } = measurePrimed(canaryBatchSize);
+      if (!(measured.summary.p50 > 0)) {
         throw new Error(
-          `bulk canary: locked batch ${canaryBatchSize} still measured p50=${summary.p50} ` +
+          `bulk canary: locked batch ${canaryBatchSize} still measured p50=${measured.summary.p50} ` +
             `for canvas-first-render-n${paragraphCount} (timerPrecisionMs=${timerPrecisionMs})`,
         );
       }
-      return {
-        cell: bulkCanaryCellKey(paragraphCount, canaryBatchSize),
-        p50: summary.p50,
-        canaryBatchSize,
-        paragraphCount,
-        samples,
-        nSamples: samples.length,
-        label: opts.label ?? null,
-      };
+      return toResult(canaryBatchSize, measured, primer.summary.p50);
     }
 
+    // Start bookend: grow until the primed (second) call meets the calibration
+    // target. Growth measures at undersized batches are discarded; the primer
+    // retained on the result is the discarded first call at the settled batch.
     let lastP50 = 0;
+    let lastPrimerP50 = 0;
+    let lastMeasured: ReturnType<typeof measureAtBatch> | null = null;
     while (canaryBatchSize <= maxBatch) {
-      const { samples, summary } = measureAtBatch(canaryBatchSize);
-      lastP50 = summary.p50;
-      if (summary.p50 >= p50FloorMs) {
-        return {
-          cell: bulkCanaryCellKey(paragraphCount, canaryBatchSize),
-          p50: summary.p50,
-          canaryBatchSize,
-          paragraphCount,
-          samples,
-          nSamples: samples.length,
-          label: opts.label ?? null,
-        };
+      const { primer, measured } = measurePrimed(canaryBatchSize);
+      lastPrimerP50 = primer.summary.p50;
+      lastMeasured = measured;
+      lastP50 = measured.summary.p50;
+      if (measured.summary.p50 >= calibrateUntilMs) {
+        return toResult(canaryBatchSize, measured, primer.summary.p50);
       }
       const next = canaryBatchSize * 2;
       if (next > maxBatch || next <= canaryBatchSize) {
@@ -1715,10 +1757,18 @@ export async function runBulkCanary(
       warm(canaryBatchSize);
     }
 
+    // At the cap, accept a primed wall that still clears the hard floor even if
+    // preferred headroom was out of reach. Fail only when below the floor.
+    if (lastMeasured && lastP50 >= p50FloorMs) {
+      return toResult(canaryBatchSize, lastMeasured, lastPrimerP50);
+    }
+
     throw new Error(
       `bulk canary: p50 ${lastP50}ms below floor ${p50FloorMs}ms ` +
-        `(${BELOW_RESOLUTION_FACTOR}×timerPrecisionMs=${timerPrecisionMs}, ` +
-        `target=${BULK_CANARY_TARGET_P50_MS}ms) for canvas-first-render-n${paragraphCount} ` +
+        `(calibrateUntil=${calibrateUntilMs}ms, ` +
+        `${BELOW_RESOLUTION_FACTOR}×timerPrecisionMs=${timerPrecisionMs}, ` +
+        `target=${BULK_CANARY_TARGET_P50_MS}ms, preferred=${BULK_CANARY_PREFERRED_P50_MS}ms) ` +
+        `for canvas-first-render-n${paragraphCount} ` +
         `at max canaryBatchSize ${maxBatch}`,
     );
   } finally {

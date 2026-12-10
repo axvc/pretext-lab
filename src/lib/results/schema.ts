@@ -235,6 +235,15 @@ export const CanarySchema = z.object({
   cell: z.string().min(1),
   startP50: z.number().positive(),
   endP50: z.number().positive(),
+  /**
+   * AXV-767: discarded full canary calls before each measured bookend.
+   * Optional so schemaVersion 1 records without primer fields still parse.
+   */
+  primerCalls: z.number().int().nonnegative().optional(),
+  /** p50 of the discarded start-canary primer (diagnostics). */
+  startPrimerP50: z.number().positive().optional(),
+  /** p50 of the discarded end-canary primer (diagnostics). */
+  endPrimerP50: z.number().positive().optional(),
 });
 
 export const RunRecordSchema = z

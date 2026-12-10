@@ -429,7 +429,7 @@ describe("runBulkSession", () => {
     expect(clock).toBeLessThan(30_000);
   });
 
-  it("records didNotConverge when the last sample finishes after timed 30 s", async () => {
+  it("completing planned samples is converged even when totalTimedMs slightly overshoots (AXV-766)", async () => {
     let clock = 0;
     const strategies = {
       ...fakeMap,
@@ -460,8 +460,8 @@ describe("runBulkSession", () => {
     // Both target samples ran; totalTimedMs overshoots the 30 s timed budget.
     expect(cell.nSamples).toBe(2);
     expect(cell.truncated).toBe(false);
-    expect(cell.didNotConverge).toBe(true);
-    expect(cell.stopReason).toBe("timed-budget");
+    expect(cell.didNotConverge).toBe(false);
+    expect(cell.stopReason).toBeUndefined();
     expect(cell.totalTimedMs!).toBeGreaterThan(BULK_NON_CONVERGENCE_MS);
   });
 
@@ -961,6 +961,45 @@ describe("runBulkSession", () => {
         targetN: 100,
       }),
     ).toBeUndefined();
+  });
+
+  it("classifyBulkStopReason: all planned samples with slight timed overshoot is converged (AXV-766)", () => {
+    expect(
+      classifyBulkStopReason({
+        wallElapsedMs: 40_000,
+        totalTimedMs: BULK_NON_CONVERGENCE_MS + 165,
+        truncated: false,
+        plannedMaxDurationMs: BULK_NON_CONVERGENCE_MS,
+        nSamples: 67,
+        targetN: 67,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("classifyBulkStopReason: fewer samples than planned is timed-budget (AXV-766)", () => {
+    expect(
+      classifyBulkStopReason({
+        wallElapsedMs: 40_000,
+        totalTimedMs: BULK_NON_CONVERGENCE_MS + 1,
+        truncated: true,
+        plannedMaxDurationMs: BULK_NON_CONVERGENCE_MS,
+        nSamples: 66,
+        targetN: 67,
+      }),
+    ).toBe("timed-budget");
+  });
+
+  it("classifyBulkStopReason: wall-cap still wins when n is short (AXV-766)", () => {
+    expect(
+      classifyBulkStopReason({
+        wallElapsedMs: BULK_CELL_WALL_CAP_MS,
+        totalTimedMs: 0,
+        truncated: true,
+        plannedMaxDurationMs: BULK_NON_CONVERGENCE_MS,
+        nSamples: 0,
+        targetN: 67,
+      }),
+    ).toBe("wall-cap");
   });
 
   it("isBulkNonConvergenceBudget separates 30 s rule from short-budget refuse", () => {

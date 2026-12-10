@@ -336,7 +336,14 @@ export function isBulkNonConvergenceBudget(a: CellBudgetAssessment): boolean {
   return false;
 }
 
-/** Classify which AXV-764 limit stopped a cell (prefer wall-cap when both). */
+/**
+ * Classify which AXV-764 limit stopped a cell (prefer wall-cap when both).
+ *
+ * Timed-budget non-convergence is only when the cell stopped with fewer
+ * samples than planned. Finishing the planned n is convergence even if
+ * `totalTimedMs` slightly exceeds the 30 s budget (mean pass time can sit
+ * above the p50 used to plan; AXV-766).
+ */
 export function classifyBulkStopReason(input: {
   wallElapsedMs: number;
   totalTimedMs: number;
@@ -351,10 +358,8 @@ export function classifyBulkStopReason(input: {
   const usingFullTimedBudget = input.plannedMaxDurationMs >= BULK_NON_CONVERGENCE_MS;
   if (!usingFullTimedBudget) return undefined;
 
-  const timedOverBudget = input.totalTimedMs > BULK_NON_CONVERGENCE_MS;
-  const timedStoppedEarly =
-    input.truncated && input.nSamples < input.targetN;
-  if (timedOverBudget || timedStoppedEarly) return "timed-budget";
+  // totalTimedMs alone must not flag DNC when every planned sample ran.
+  if (input.nSamples < input.targetN) return "timed-budget";
   return undefined;
 }
 

@@ -5,6 +5,7 @@ import {
   BULK_DEEP_COMFORT_MS,
   BULK_DEEP_TARGET_N,
   BULK_NON_CONVERGENCE_MS,
+  BULK_PASS_PLANNING_MARGIN,
   BULK_SHALLOW_TARGET_N,
   chooseBulkSamplingTier,
   planBulkSampling,
@@ -28,12 +29,42 @@ describe("chooseBulkSamplingTier", () => {
     });
   });
 
-  it("caps to floor(budget/pass) when shallow does not fit", () => {
-    // 100 * 80 = 8000 > 5000 → fit 62
+  it("caps to floor(budget/(pass*margin)) when shallow does not fit", () => {
+    // 100 * 80 * 1.05 = 8400 > 5000 → fit floor(5000 / (80 * 1.05)) = 59
     const choice = chooseBulkSamplingTier({ estimatedPassMs: 80, budgetMs: 5000 });
     expect(choice.tier).toBe("capped");
-    expect(choice.targetN).toBe(62);
+    expect(choice.targetN).toBe(Math.floor(5000 / (80 * BULK_PASS_PLANNING_MARGIN)));
+    expect(choice.targetN).toBe(59);
     expect(choice.fitsBudget).toBe(true);
+  });
+
+  it("planning margin keeps capped n inside the timed budget (AXV-766)", () => {
+    // Without margin, floor(30000/450) = 66; mean slightly above p50 would overshoot.
+    const passMs = 450;
+    const choice = chooseBulkSamplingTier({
+      estimatedPassMs: passMs,
+      budgetMs: BULK_NON_CONVERGENCE_MS,
+    });
+    expect(choice.tier).toBe("capped");
+    expect(choice.targetN).toBe(
+      Math.floor(BULK_NON_CONVERGENCE_MS / (passMs * BULK_PASS_PLANNING_MARGIN)),
+    );
+    expect(choice.targetN * passMs).toBeLessThanOrEqual(BULK_NON_CONVERGENCE_MS);
+    // Still below the naive floor(budget/p50) count.
+    expect(choice.targetN).toBeLessThan(Math.floor(BULK_NON_CONVERGENCE_MS / passMs));
+  });
+
+  it("still prefers deep and shallow when those fit after the planning margin", () => {
+    expect(
+      chooseBulkSamplingTier({ estimatedPassMs: 5, budgetMs: 5000 }),
+    ).toEqual({ targetN: BULK_DEEP_TARGET_N, tier: "deep", fitsBudget: true });
+    expect(
+      chooseBulkSamplingTier({ estimatedPassMs: 40, budgetMs: 5000 }),
+    ).toEqual({
+      targetN: BULK_SHALLOW_TARGET_N,
+      tier: "shallow",
+      fitsBudget: true,
+    });
   });
 
   it("returns unknown and requests deep when cost cannot be verified", () => {

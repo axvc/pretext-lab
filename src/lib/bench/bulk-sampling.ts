@@ -14,11 +14,12 @@ import { PERCENTILE_POLICY } from "../results/policy";
  * the budget from N and the estimated pass cost, then still applies AXV-757
  * warn / refuse via assessCellBudget.
  *
- * AXV-523 / AXV-758 / AXV-764: timed samples must finish inside
- * BULK_NON_CONVERGENCE_MS (30 s of totalTimedMs) or the cell records
- * didNotConverge. Untimed restore / establish / yield are capped separately by
- * BULK_CELL_WALL_CAP_MS (60 s). resolveBulkDurationBudget never returns more
- * than the timed ceiling (overrides may only lower it).
+ * AXV-523 / AXV-758 / AXV-764 / AXV-766: a cell that cannot collect its planned
+ * n inside BULK_NON_CONVERGENCE_MS (30 s of totalTimedMs) records
+ * didNotConverge. Completing the planned n is convergence even if totalTimedMs
+ * slightly overshoots. Untimed restore / establish / yield are capped
+ * separately by BULK_CELL_WALL_CAP_MS (60 s). resolveBulkDurationBudget never
+ * returns more than the timed ceiling (overrides may only lower it).
  */
 
 export const BULK_BATCH_SIZE = 1 as const;
@@ -34,10 +35,19 @@ export const BULK_SHALLOW_TARGET_N = PERCENTILE_POLICY.p95MinN;
  * Applies to accumulated timed sample time (`totalTimedMs` / runBench
  * `maxDurationMs`), not to untimed restore / yield / establish wall.
  *
- * A cell that cannot finish its target n inside this timed budget stops and
- * records `didNotConverge` with `stopReason: "timed-budget"`.
+ * A cell that stops with fewer than its planned samples inside this timed
+ * budget records `didNotConverge` with `stopReason: "timed-budget"`.
  */
 export const BULK_NON_CONVERGENCE_MS = 30_000;
+
+/**
+ * Inflate estimated pass cost when sizing target n (AXV-766).
+ * Planner p50 underestimates mean pass time slightly, so floor(budget / p50)
+ * can plan an n whose sum overshoots the timed budget by a fraction of a
+ * percent. Sizing from p50 * this margin keeps planned samples inside budget
+ * without changing deep (≥500) / shallow (≥100) preference when those still fit.
+ */
+export const BULK_PASS_PLANNING_MARGIN = 1.05;
 
 /**
  * Hard cell wall-clock cap (AXV-764). Covers pre-timing measurement work
@@ -89,7 +99,7 @@ export type ChooseBulkSamplingInput = {
 
 /**
  * Choose sampling depth from estimated pass cost and budget.
- * Prefer deep when it fits; else shallow; else floor(budget / passMs).
+ * Prefer deep when it fits; else shallow; else floor(budget / (passMs * margin)).
  */
 export function chooseBulkSamplingTier(input: ChooseBulkSamplingInput): BulkSamplingChoice {
   const { estimatedPassMs, budgetMs } = input;
@@ -107,14 +117,18 @@ export function chooseBulkSamplingTier(input: ChooseBulkSamplingInput): BulkSamp
     };
   }
 
-  if (BULK_DEEP_TARGET_N * estimatedPassMs <= budgetMs) {
+  // Plan against a slightly pessimistic pass cost so mean-above-p50 runs still
+  // finish the planned n inside the timed budget (AXV-766).
+  const planningPassMs = estimatedPassMs * BULK_PASS_PLANNING_MARGIN;
+
+  if (BULK_DEEP_TARGET_N * planningPassMs <= budgetMs) {
     return { targetN: BULK_DEEP_TARGET_N, tier: "deep", fitsBudget: true };
   }
-  if (BULK_SHALLOW_TARGET_N * estimatedPassMs <= budgetMs) {
+  if (BULK_SHALLOW_TARGET_N * planningPassMs <= budgetMs) {
     return { targetN: BULK_SHALLOW_TARGET_N, tier: "shallow", fitsBudget: true };
   }
 
-  const fitN = Math.max(1, Math.floor(budgetMs / estimatedPassMs));
+  const fitN = Math.max(1, Math.floor(budgetMs / planningPassMs));
   return { targetN: fitN, tier: "capped", fitsBudget: fitN >= 1 };
 }
 

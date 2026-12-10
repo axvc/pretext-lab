@@ -96,6 +96,60 @@ describe("classifyCell", () => {
     expect(result.amortizedMs).toBeCloseTo(0.16);
     expect(result.totalMs).toBeCloseTo(1.6);
   });
+
+  it("for re-layout exposes layout p50 and leaves amortized null", () => {
+    const result = classifyCell(
+      cell({
+        strategy: "pretext",
+        scenario: "re-layout",
+        input: { paragraphCount: 1000 },
+        prepareMs: 40,
+        summary: { p50: 12, n: 100 },
+        nSamples: 100,
+      }),
+    );
+    expect(result.status).toBe("ok");
+    expect(result.amortizedMs).toBeNull();
+    expect(result.totalMs).toBeNull();
+    expect(result.layoutP50Ms).toBe(12);
+  });
+});
+
+describe("re-layout aggregation", () => {
+  it("keeps amortizedUs null while reporting layoutP50Ms", () => {
+    const reLayout = cell({
+      strategy: "canvas",
+      scenario: "re-layout",
+      input: { paragraphCount: 100 },
+      prepareMs: 5,
+      summary: { p50: 8, n: 10 },
+      nSamples: 10,
+    });
+    const points = aggregateExp02Measured(
+      [
+        run("Chrome", [reLayout]),
+        run("Chrome", [reLayout]),
+        run("Chrome", [reLayout]),
+        run("Firefox", [reLayout]),
+        run("Firefox", [reLayout]),
+        run("Firefox", [reLayout]),
+        run("Safari", [reLayout]),
+        run("Safari", [reLayout]),
+        run("Safari", [reLayout]),
+      ],
+      { expectExactCount: true },
+    );
+    const chrome = pointsFor(points, {
+      scenario: "re-layout",
+      browser: "Chrome",
+      strategy: "canvas",
+    })[0];
+    expect(chrome?.status).toBe("ok");
+    expect(chrome?.amortizedUs).toBeNull();
+    expect(chrome?.totalMs).toBeNull();
+    expect(chrome?.layoutP50Ms).toBe(8);
+    expect(chrome?.runsUsed).toBe(3);
+  });
 });
 
 describe("aggregateExp02Measured", () => {
@@ -276,5 +330,8 @@ describe("AmortizationCurve.astro guard", () => {
     expect(source).not.toMatch(/COST_MODEL/);
     expect(source).not.toMatch(/BREAKEVEN_N/);
     expect(source).not.toMatch(/Synthetic placeholder/);
+    expect(source).not.toMatch(/around ~/);
+    expect(source).not.toMatch(/—/);
+    expect(source).toMatch(/--color-muted/);
   });
 });

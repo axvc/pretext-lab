@@ -30,20 +30,61 @@ function byN(points: readonly CrossingSeriesPoint[]): Map<number, number | null>
 }
 
 /**
- * Round an interpolated N for a figure label (about two significant digits).
+ * Round an interpolated N to about two significant digits (no hedge word).
  */
-export function formatCrossingN(n: number): string {
+export function roundCrossingN(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return String(n);
-  if (n >= 1000) {
-    const rounded = Math.round(n / 100) * 100;
-    return `~${rounded}`;
+  if (n >= 1000) return String(Math.round(n / 100) * 100);
+  if (n >= 100) return String(Math.round(n / 10) * 10);
+  return String(Math.round(n));
+}
+
+/** Chart label hedge: "~290". Captions should use "around 290" via roundCrossingN. */
+export function formatCrossingN(n: number): string {
+  return `~${roundCrossingN(n)}`;
+}
+
+/**
+ * Plain-English notes for a CrossingResult. Chart markers stay limited to
+ * pretext-below; pretext-above is caption-only (no fabricated point).
+ */
+export function notesForCrossingResult(
+  browser: string,
+  baseline: string,
+  result: CrossingResult,
+): string[] {
+  if (result.kind === "pretext-lower-everywhere") {
+    return [
+      `${browser}: pretext is at or below ${baseline} across the measured N range.`,
+    ];
   }
-  if (n >= 100) {
-    const rounded = Math.round(n / 10) * 10;
-    return `~${rounded}`;
+  if (result.kind === "pretext-higher-everywhere") {
+    return [
+      `${browser}: pretext stays above ${baseline} across the measured N range.`,
+    ];
   }
-  const rounded = Math.round(n);
-  return `~${rounded}`;
+  if (result.kind === "undefined") {
+    return [
+      `${browser}: crossing vs ${baseline} is undefined in this matrix (gap in the compared series).`,
+    ];
+  }
+
+  const notes: string[] = [];
+  const below = result.crossings.filter((c) => c.direction === "pretext-below");
+  const above = result.crossings.filter((c) => c.direction === "pretext-above");
+  if (below.length > 0) {
+    const parts = below.map((c) => roundCrossingN(c.n)).join(", ");
+    notes.push(
+      `${browser}: pretext crosses below ${baseline} around ${parts} (log-linear between measured N).`,
+    );
+  }
+  if (above.length > 0) {
+    const parts = above.map((c) => roundCrossingN(c.n)).join(", ");
+    notes.push(
+      `${browser}: pretext crosses above ${baseline} around ${parts} (log-linear between measured N).`,
+    );
+  }
+  return notes;
 }
 
 /**

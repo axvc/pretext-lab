@@ -1,7 +1,7 @@
 ---
 import LineChart from "@/components/charts/LineChart.astro";
 import type { Annotation, LineStyle, MarkerShape, Series } from "@/components/charts/types";
-import { findCrossings, formatCrossingN, type CrossingResult } from "@/lib/figures/breakeven";
+import { findCrossings, formatCrossingN, notesForCrossingResult } from "@/lib/figures/breakeven";
 import {
   EXP02_BROWSERS,
   EXP02_CAMPAIGN_ID,
@@ -40,7 +40,7 @@ const STRATEGY_STYLE: Record<Exp02Strategy, StrategyStyle> = {
   },
   "dom-thrashed": {
     label: "dom-thrashed",
-    color: "var(--color-dim)",
+    color: "var(--color-muted)",
     lineStyle: "dotted",
     marker: "triangle",
   },
@@ -110,24 +110,6 @@ function interpolateYAtN(points: MeasuredPoint[], n: number): number | null {
   return null;
 }
 
-function noteForCrossing(
-  browser: Exp02Browser,
-  baseline: Exp02Strategy,
-  result: CrossingResult,
-): string | null {
-  const baselineLabel = baseline;
-  if (result.kind === "pretext-lower-everywhere") {
-    return `${browser}: pretext is at or below ${baselineLabel} across the measured N range.`;
-  }
-  if (result.kind === "pretext-higher-everywhere") {
-    return `${browser}: pretext stays above ${baselineLabel} across the measured N range.`;
-  }
-  if (result.kind === "undefined") {
-    return `${browser}: crossing vs ${baselineLabel} is undefined in this matrix (gap in the compared series).`;
-  }
-  return null;
-}
-
 function annotationsForBrowser(browser: Exp02Browser): {
   annotations: Annotation[];
   notes: string[];
@@ -155,6 +137,7 @@ function annotationsForBrowser(browser: Exp02Browser): {
       crossingSeries(baselinePoints),
     );
 
+    // Chart markers only for pretext-below. pretext-above is caption-only.
     if (result.kind === "crossings") {
       const below = result.crossings.filter((c) => c.direction === "pretext-below");
       for (const crossing of below) {
@@ -170,16 +153,9 @@ function annotationsForBrowser(browser: Exp02Browser): {
           labelSide: slot % 2 === 0 ? "above" : "below",
         });
       }
-      if (below.length > 0) {
-        const parts = below.map((c) => formatCrossingN(c.n)).join(", ");
-        notes.push(
-          `${browser}: pretext crosses below ${baseline} around ${parts} (log-linear between measured N).`,
-        );
-      }
-    } else {
-      const note = noteForCrossing(browser, baseline, result);
-      if (note) notes.push(note);
     }
+
+    notes.push(...notesForCrossingResult(browser, baseline, result));
   }
 
   return { annotations, notes };

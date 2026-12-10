@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { findCrossings, formatCrossingN } from "./breakeven";
+import {
+  findCrossings,
+  formatCrossingN,
+  notesForCrossingResult,
+  roundCrossingN,
+} from "./breakeven";
 
 describe("findCrossings", () => {
   it("reports pretext lower everywhere when no sign change", () => {
@@ -117,10 +122,48 @@ describe("findCrossings", () => {
 });
 
 describe("formatCrossingN", () => {
-  it("uses a tilde and coarse precision", () => {
+  it("uses a tilde and coarse precision for chart labels", () => {
+    expect(roundCrossingN(287.4)).toBe("290");
     expect(formatCrossingN(287.4)).toBe("~290");
     expect(formatCrossingN(7521)).toBe("~7500");
     expect(formatCrossingN(28.2)).toBe("~28");
+  });
+});
+
+describe("notesForCrossingResult", () => {
+  it("captions pretext-above crossings without requiring a chart marker", () => {
+    const notes = notesForCrossingResult("Firefox", "canvas", {
+      kind: "crossings",
+      crossings: [{ n: 450.2, direction: "pretext-above" }],
+    });
+    expect(notes).toEqual([
+      "Firefox: pretext crosses above canvas around 450 (log-linear between measured N).",
+    ]);
+    expect(notes[0]).not.toMatch(/~/);
+  });
+
+  it("captions both directions when a series crosses twice", () => {
+    const notes = notesForCrossingResult("Firefox", "canvas", {
+      kind: "crossings",
+      crossings: [
+        { n: 28.2, direction: "pretext-below" },
+        { n: 450.2, direction: "pretext-above" },
+      ],
+    });
+    expect(notes).toEqual([
+      "Firefox: pretext crosses below canvas around 28 (log-linear between measured N).",
+      "Firefox: pretext crosses above canvas around 450 (log-linear between measured N).",
+    ]);
+  });
+
+  it("uses a single hedge word in captions", () => {
+    const notes = notesForCrossingResult("Firefox", "dom-batched", {
+      kind: "crossings",
+      crossings: [{ n: 287.4, direction: "pretext-below" }],
+    });
+    expect(notes[0]).toBe(
+      "Firefox: pretext crosses below dom-batched around 290 (log-linear between measured N).",
+    );
   });
 });
 

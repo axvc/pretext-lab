@@ -1,9 +1,10 @@
 /**
  * Pure aggregation of Exp 02 RunRecords into per-(scenario, browser, strategy, N)
- * points for figures. No Astro imports — Vitest can call these directly.
+ * points for figures. No Astro imports. Vitest can call these directly.
  *
- * Amortized cost is computed here, not stored in records:
- * (prepareMs + summary.p50) / N. See docs/agents/benchmarking.md.
+ * First-render amortized cost is computed here, not stored in records:
+ * (prepareMs + summary.p50) / N. Re-layout does not use that formula; it exposes
+ * layout p50 only. See docs/agents/benchmarking.md.
  */
 
 export const EXP02_CAMPAIGN_ID = "exp02-matrix-20261210" as const;
@@ -30,9 +31,12 @@ export interface MeasuredPoint {
   browser: Exp02Browser;
   strategy: Exp02Strategy;
   n: number;
-  /** Median across contributing ok runs, in microseconds. Null when the point is a gap. */
+  /**
+   * Median first-render amortized cost across contributing ok runs, in microseconds.
+   * Null for gaps and for re-layout (amortization is undefined there).
+   */
   amortizedUs: number | null;
-  /** Median total prepare+layout p50 in ms across ok runs. Null when gap. */
+  /** Median prepare+layout p50 in ms for first-render. Null for gaps and re-layout. */
   totalMs: number | null;
   /** Median layout-only p50 in ms across ok runs. Null when gap. */
   layoutP50Ms: number | null;
@@ -97,8 +101,31 @@ export function classifyCell(cell: Exp02CellLike): PerRunCellValue {
     };
   }
 
-  const totalMs = prepareMs + cell.summary.p50;
-  const amortizedMs = amortizedPerParagraphMs(prepareMs, cell.summary.p50, n);
+  const layoutP50Ms = cell.summary.p50;
+
+  // Re-layout: prepare is not amortized into the per-paragraph figure value.
+  // Later figures use layout p50 (and derived views) instead.
+  if (cell.scenario === "re-layout") {
+    if (layoutP50Ms === 0) {
+      return {
+        amortizedMs: null,
+        totalMs: null,
+        layoutP50Ms: null,
+        status: "below-resolution",
+        stopReason,
+      };
+    }
+    return {
+      amortizedMs: null,
+      totalMs: null,
+      layoutP50Ms,
+      status: "ok",
+      stopReason,
+    };
+  }
+
+  const totalMs = prepareMs + layoutP50Ms;
+  const amortizedMs = amortizedPerParagraphMs(prepareMs, layoutP50Ms, n);
 
   if (totalMs === 0 || amortizedMs === 0) {
     return {
@@ -113,7 +140,7 @@ export function classifyCell(cell: Exp02CellLike): PerRunCellValue {
   return {
     amortizedMs,
     totalMs,
-    layoutP50Ms: cell.summary.p50,
+    layoutP50Ms,
     status: "ok",
     stopReason,
   };
@@ -245,16 +272,14 @@ export function aggregateExp02Measured(
 
         const classified = classifyCell(cell);
         if (classified.status === "ok") {
-          if (
-            classified.amortizedMs === null ||
-            classified.totalMs === null ||
-            classified.layoutP50Ms === null
-          ) {
-            throw new Error("ok cell missing values");
+          if (classified.layoutP50Ms === null) {
+            throw new Error("ok cell missing layoutP50Ms");
           }
-          bucket.okAmortizedMs.push(classified.amortizedMs);
-          bucket.okTotalMs.push(classified.totalMs);
           bucket.okLayoutP50Ms.push(classified.layoutP50Ms);
+          if (classified.amortizedMs !== null && classified.totalMs !== null) {
+            bucket.okAmortizedMs.push(classified.amortizedMs);
+            bucket.okTotalMs.push(classified.totalMs);
+          }
         } else {
           bucket.gapStatuses.push(classified.status);
           if (classified.stopReason) {
@@ -267,17 +292,20 @@ export function aggregateExp02Measured(
 
   const points: MeasuredPoint[] = [];
   for (const bucket of buckets.values()) {
-    if (bucket.okAmortizedMs.length > 0) {
-      const amortizedMs = median(bucket.okAmortizedMs);
+    if (bucket.okLayoutP50Ms.length > 0) {
       points.push({
         scenario: bucket.scenario,
         browser: bucket.browser,
         strategy: bucket.strategy,
         n: bucket.n,
-        amortizedUs: amortizedMs * 1000,
-        totalMs: median(bucket.okTotalMs),
+        amortizedUs:
+          bucket.okAmortizedMs.length > 0
+            ? median(bucket.okAmortizedMs) * 1000
+            : null,
+        totalMs:
+          bucket.okTotalMs.length > 0 ? median(bucket.okTotalMs) : null,
         layoutP50Ms: median(bucket.okLayoutP50Ms),
-        runsUsed: bucket.okAmortizedMs.length,
+        runsUsed: bucket.okLayoutP50Ms.length,
         status: "ok",
       });
       continue;

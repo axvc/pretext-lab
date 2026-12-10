@@ -584,3 +584,15 @@ Full matrix on a real consumer Mac mini M4 at `f49d12c` (campaign `exp02-matrix-
 - Cause: canary paragraph count followed the smallest matrix N (`n10`), and `runBulkCanary` only doubled the batch while p50 rounded to 0, not until p50 cleared `20 × timerPrecisionMs`. A 2 ms change on a ~3 ms wall is a 67% drift. An earlier pilot with N ≥ 1000 took about 1 s and drift was ~2%.
 
 Fix (AXV-765): grow the canary batch (cap 262144) until p50 ≥ `max(50 ms, 20 × timerPrecisionMs)`; reuse that batch for the end canary on a fresh page; fail clearly if the max batch still cannot reach the floor. Drift threshold stays 10%.
+
+---
+
+## Stage note - Exp 02 canary primer AXV-767 (2026-12-10)
+
+Diagnosis on a real consumer Mac mini M4 (Safari 27.0.1, main `3364db6`, canary batch 16000):
+
+- Canary-only runs (about 4 s, no workload between bookends) already drifted 4.7–6.3%. Full N without dom-thrashed: 9.4%. Canvas+pretext only: 6.3%. Heavy cells and thermal warnings were not the cause.
+- Probe: the first full canary measurement on a fresh page (one `measureAtBatch` of `iterations` samples) took about 64–70 ms and was noisy. The second measurement on the same page took about 51 ms with about 1% spread. Raising warmup to 60 iterations did not help.
+- Conclusion: start and end canaries were both landing on the slow first-call regime. The WebKit mechanism is unknown; treat it as a procedure artifact, not machine load. Chrome and Firefox drift on `exp02-matrix-20261210` was lower; the primer should help or stay neutral there.
+
+Fix (AXV-767): on each fresh canary page, discard one full canary measurement (primer), then measure the second call. Calibrate the start batch on that primed reading, with preferred headroom near 75 ms so Safari's steady-state ~51 ms at batch 16000 steps to about batch 32000 (~100 ms) without a browser-specific hardcode and without flipping to 64000 when noise sits near 100 ms. Open a fresh page before main so estimate/timed cells do not inherit canary page state (Safari could hang in `estimateBulkBudgets` when `requestIdleCallback` had no timeout). Record optional `primerCalls` / primer p50 fields on the run canary object. Drift limit stays 10%. Committed matrix `exp02-matrix-20261210` stays valid.

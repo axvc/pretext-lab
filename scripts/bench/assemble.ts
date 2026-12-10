@@ -14,7 +14,15 @@ export type BuildMarker = {
 
 export type AssembleInput = {
   page: PageRunRecordInput;
-  canary?: { cell: string; startP50: number; endP50: number };
+  canary?: {
+    cell: string;
+    startP50: number;
+    endP50: number;
+    /** AXV-767: optional primer diagnostics; omit on older records. */
+    primerCalls?: number;
+    startPrimerP50?: number;
+    endPrimerP50?: number;
+  };
   host: {
     snapshot: HostSnapshot;
     machineLabel: string;

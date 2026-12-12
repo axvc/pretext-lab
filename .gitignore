@@ -22,6 +22,6 @@ test-results/
 playwright-report/
 results/local/
 
-# Martian Explainer — keep .mex/aspects.md and .mex/aspects-followup.md tracked
+# Martian Explainer: keep .mex/aspects.md and .mex/aspects-followup.md tracked
 .mex/reviews/
 .mex/breadcrumbs/

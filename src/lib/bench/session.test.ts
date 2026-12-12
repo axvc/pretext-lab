@@ -1,5 +1,11 @@
-import { describe, expect, it } from "vitest";
-import { runSession, type CellResult, type CellState } from "./session";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  WAIT_FOR_IDLE_TIMEOUT_MS,
+  runSession,
+  waitForIdle,
+  type CellResult,
+  type CellState,
+} from "./session";
 import type { Strategy, StrategyName } from "./strategies/types";
 
 function fakeStrategy(name: StrategyName, impl?: () => void): Strategy {
@@ -32,6 +38,42 @@ const base = {
   batchSize: 5,
   maxDurationMs: 5000,
 };
+
+describe("waitForIdle (AXV-767)", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it("passes a timeout to requestIdleCallback and still resolves if rIC never fires", async () => {
+    vi.useFakeTimers();
+    const requestIdleCallback = vi.fn((_cb: () => void, _opts?: { timeout: number }) => 1);
+    vi.stubGlobal("window", {
+      requestIdleCallback,
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+    });
+    const pending = waitForIdle(100);
+    expect(requestIdleCallback).toHaveBeenCalledWith(expect.any(Function), { timeout: 100 });
+    // Hard fallback is timeoutMs + 50.
+    await vi.advanceTimersByTimeAsync(150);
+    await expect(pending).resolves.toBeUndefined();
+  });
+
+  it("defaults to WAIT_FOR_IDLE_TIMEOUT_MS", async () => {
+    vi.useFakeTimers();
+    const requestIdleCallback = vi.fn((_cb: () => void, _opts?: { timeout: number }) => 1);
+    vi.stubGlobal("window", {
+      requestIdleCallback,
+      setTimeout: globalThis.setTimeout.bind(globalThis),
+    });
+    const pending = waitForIdle();
+    expect(requestIdleCallback).toHaveBeenCalledWith(expect.any(Function), {
+      timeout: WAIT_FOR_IDLE_TIMEOUT_MS,
+    });
+    await vi.advanceTimersByTimeAsync(WAIT_FOR_IDLE_TIMEOUT_MS + 50);
+    await expect(pending).resolves.toBeUndefined();
+  });
+});
 
 describe("runSession", () => {
   it("runs strategy-major in the configured order and records raw samples", async () => {

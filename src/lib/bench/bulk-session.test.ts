@@ -1260,16 +1260,19 @@ describe("estimateBulkSessionBudgets", () => {
   });
 });
 
-function stubBulkStrategies(
-  canvasMeasure: (texts: string[]) => number[],
-): Record<BulkStrategyName, BulkStrategy> {
-  const idle = (name: BulkStrategyName): BulkStrategy => ({
+function idleBulkStrategy(name: BulkStrategyName): BulkStrategy {
+  return {
     name,
     prepareForTexts: async (texts: string[]) => ({
       prepareMs: 0,
       measureAll: () => texts.map(() => 1),
     }),
-  });
+  };
+}
+
+function stubBulkStrategies(
+  canvasMeasure: (texts: string[]) => number[],
+): Record<BulkStrategyName, BulkStrategy> {
   return {
     canvas: {
       name: "canvas",
@@ -1279,9 +1282,9 @@ function stubBulkStrategies(
         teardown: () => {},
       }),
     },
-    "dom-batched": idle("dom-batched"),
-    "dom-thrashed": idle("dom-thrashed"),
-    pretext: idle("pretext"),
+    "dom-batched": idleBulkStrategy("dom-batched"),
+    "dom-thrashed": idleBulkStrategy("dom-thrashed"),
+    pretext: idleBulkStrategy("pretext"),
   };
 }
 

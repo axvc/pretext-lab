@@ -1,15 +1,17 @@
 import { describe, expect, it, vi } from "vitest";
 import {
+  assertBulkCanaryPageResult,
   bulkCanaryBookendPhases,
   openFreshBenchPage,
   runBulkCanaryBookends,
 } from "./bulk-canary-flow";
 
 describe("bulkCanaryBookendPhases", () => {
-  it("puts a fresh page before both start and end canaries", () => {
+  it("puts a fresh page before start canary, main, and end canary", () => {
     expect(bulkCanaryBookendPhases()).toEqual([
       "fresh-before-start",
       "canary-start",
+      "fresh-before-main",
       "main",
       "fresh-before-end",
       "canary-end",
@@ -47,7 +49,7 @@ describe("openFreshBenchPage", () => {
 });
 
 describe("runBulkCanaryBookends", () => {
-  it("runs end canary only after a second fresh-page prep (mocked driver)", async () => {
+  it("runs main only after a fresh page following the start canary (mocked driver)", async () => {
     const calls: string[] = [];
     const { start, page, end } = await runBulkCanaryBookends({
       openFresh: async () => {
@@ -66,9 +68,31 @@ describe("runBulkCanaryBookends", () => {
         return { p50: 101 };
       },
     });
-    expect(calls).toEqual(["fresh", "start", "main", "fresh", "end"]);
+    expect(calls).toEqual(["fresh", "start", "fresh", "main", "fresh", "end"]);
     expect(start).toEqual({ p50: 100 });
     expect(page).toEqual({ cells: 16 });
     expect(end).toEqual({ p50: 101 });
+  });
+});
+
+describe("assertBulkCanaryPageResult", () => {
+  const ok = {
+    cell: "canvas-first-render-n10-canaryx16000",
+    p50: 65,
+    canaryBatchSize: 16000,
+  };
+
+  it("accepts a canary result with positive p50", () => {
+    expect(() => assertBulkCanaryPageResult(ok)).not.toThrow();
+  });
+
+  it("rejects non-positive measured p50", () => {
+    expect(() => assertBulkCanaryPageResult({ ...ok, p50: 0 })).toThrow(/p50 must be >0/);
+  });
+
+  it("rejects a missing cell id", () => {
+    expect(() =>
+      assertBulkCanaryPageResult({ p50: 65, canaryBatchSize: 16000 }),
+    ).toThrow(/cell missing or invalid/);
   });
 });

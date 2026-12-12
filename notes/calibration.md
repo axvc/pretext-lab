@@ -584,3 +584,13 @@ Full matrix on a real consumer Mac mini M4 at `f49d12c` (campaign `exp02-matrix-
 - Cause: canary paragraph count followed the smallest matrix N (`n10`), and `runBulkCanary` only doubled the batch while p50 rounded to 0, not until p50 cleared `20 × timerPrecisionMs`. A 2 ms change on a ~3 ms wall is a 67% drift. An earlier pilot with N ≥ 1000 took about 1 s and drift was ~2%.
 
 Fix (AXV-765): grow the canary batch (cap 262144) until p50 ≥ `max(50 ms, 20 × timerPrecisionMs)`; reuse that batch for the end canary on a fresh page; fail clearly if the max batch still cannot reach the floor. Drift threshold stays 10%.
+
+---
+
+## Stage note - Exp 02 Safari harness stability AXV-767 (2026-12-10)
+
+On a real consumer Mac mini M4 (Safari 27.0.1), a full-grid bulk run could hang forever after the start canary at `budget: estimating bulk cells before timing...` (WebContent about 0% CPU, main thread in `mach_msg`). Canary-only controls still completed.
+
+Cause: the start canary and budget estimate shared one page, and `waitForIdle` called `requestIdleCallback` with no timeout. After a heavy start canary, Safari could await idle time that never arrived.
+
+Fix kept in-tree: give `requestIdleCallback` a timeout plus a hard `setTimeout` fallback; open a fresh `/bench/bulk` page before main after the start canary; fail stuck estimate/runBulk steps with a labeled page-step timeout. Drift limit stays 10%. Safari end-of-run canary drift investigation remains open on AXV-767. Committed matrix `exp02-matrix-20261210` stays valid.

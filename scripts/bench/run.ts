@@ -62,9 +62,11 @@ import {
   snapshotCleanupBaseline,
 } from "./teardown";
 import {
+  assertBulkCanaryPageResult,
   openFreshBenchPage,
   runBulkCanaryBookends,
 } from "./bulk-canary-flow";
+import { BULK_CELL_WALL_CAP_MS } from "../../src/lib/bench/bulk-sampling";
 import {
   argvFlags,
   benchPageUrl,
@@ -304,12 +306,38 @@ async function runBulkCanaryPage(
     throw new Error(String((result as { __error: string }).__error));
   }
   const canary = result as BulkCanaryPageResult;
-  if (!(canary.p50 > 0)) {
-    throw new Error(
-      `bulk canary p50 must be >0 (got ${canary.p50}); cell=${canary.cell} batch=${canary.canaryBatchSize}`,
-    );
-  }
+  assertBulkCanaryPageResult(canary);
   return canary;
+}
+
+/**
+ * Finite watchdog for one in-page bench step. The slot-level deadline can be
+ * hours on a full grid; a stuck estimate (e.g. requestIdleCallback never
+ * firing) must fail with a clear step label instead of hanging until then.
+ */
+async function withPageStepTimeout<T>(
+  label: string,
+  timeoutMs: number,
+  run: () => Promise<T>,
+  onTimeout: () => Promise<void>,
+): Promise<T> {
+  try {
+    return await withDeadline(run(), timeoutMs, onTimeout);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    if (/deadline exceeded/i.test(message)) {
+      throw new Error(
+        `page step timed out after ${timeoutMs}ms (${label}). ` +
+          `The page may be stuck awaiting idle time or a promise that never resolves.`,
+      );
+    }
+    throw error;
+  }
+}
+
+/** Generous cap for one bulk estimate pass: one wall-cap budget per cell + slack. */
+function bulkEstimateStepTimeoutMs(cellCount: number): number {
+  return Math.max(1, cellCount) * (BULK_CELL_WALL_CAP_MS + 15_000) + 60_000;
 }
 
 /** Estimate every planned cell before any timed samples; results are logged in Node. */
@@ -878,9 +906,9 @@ Bulk smoke:
                 label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
               });
 
-              // AXV-764: start and end canaries share an identical fresh-page
-              // prep so end drift measures the machine, not leftover page state
-              // after the matrix (DOM nodes / GC / caches).
+              // AXV-764 / AXV-767: start canary, main, and end canary each get a
+              // fresh page so drift measures the machine and estimate/timed cells
+              // do not inherit canary page state.
               let settledCanaryBatchSize = canaryOpts.canaryBatchSize;
               const bookends = await runBulkCanaryBookends({
                 openFresh: async () => {
@@ -907,8 +935,22 @@ Bulk smoke:
                 runMain: async () => {
                   // Estimate before any timed samples so the Node run log warns first.
                   // Do not copy these sampleMs values into runBulk.
-                  console.log("budget: estimating bulk cells before timing...");
-                  const estimates = await estimateBulkPageBudgets(handle!.browser, mainOpts);
+                  const bulkCellCount = bulkPlanKeys(
+                    mainOpts.paragraphCounts,
+                    mainOpts.scenarios,
+                    mainOpts.strategies,
+                  ).length;
+                  const estimateTimeoutMs = bulkEstimateStepTimeoutMs(bulkCellCount);
+                  console.log(
+                    `budget: estimating bulk cells before timing... ` +
+                      `(step timeout ${Math.round(estimateTimeoutMs / 1000)}s)`,
+                  );
+                  const estimates = await withPageStepTimeout(
+                    "estimateBulkBudgets",
+                    estimateTimeoutMs,
+                    () => estimateBulkPageBudgets(handle!.browser, mainOpts),
+                    async () => undefined,
+                  );
                   for (const a of estimates) {
                     if (!a.warning) continue;
                     budgetWarnings.push(a.warning);
@@ -926,7 +968,13 @@ Bulk smoke:
                       .join("; ");
                     throw new Error(`budget preflight refused before timing: ${detail}`);
                   }
-                  return runBulkPage(handle!.browser, mainOpts);
+                  const runTimeoutMs = bulkEstimateStepTimeoutMs(bulkCellCount);
+                  return withPageStepTimeout(
+                    "runBulk",
+                    runTimeoutMs,
+                    () => runBulkPage(handle!.browser, mainOpts),
+                    async () => undefined,
+                  );
                 },
                 runEndCanary: async () => {
                   const canaryEnd = await runBulkCanaryPage(handle!.browser, {

@@ -44,3 +44,36 @@ export interface LineChartProps {
   height?: number;
   annotations?: Annotation[];
 }
+
+/** One stacked rectangle inside a bar. */
+export interface BarSegmentSpec {
+  id: string;
+  label: string;
+  value: number;
+  color: string;
+}
+
+/** One vertical bar (optionally stacked) in a category group. */
+export interface BarSpec {
+  id: string;
+  label: string;
+  segments: BarSegmentSpec[];
+}
+
+/** A labeled group of side-by-side bars (e.g. first-render + re-layout). */
+export interface BarGroup {
+  id: string;
+  label: string;
+  bars: BarSpec[];
+}
+
+export interface GroupedBarChartProps {
+  groups: BarGroup[];
+  yLabel: string;
+  title?: string;
+  yDomain?: [number, number];
+  yTicks?: number[];
+  width?: number;
+  height?: number;
+  showYAxisLabels?: boolean;
+}

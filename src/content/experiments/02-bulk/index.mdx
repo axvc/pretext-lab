@@ -1,6 +1,6 @@
 ---
 title: Bulk measurement amortization
-summary: How per-paragraph cost changes as N grows — and where Pretext crosses below DOM and Canvas.
+summary: How per-paragraph cost changes as N grows, and where Pretext crosses below DOM and Canvas.
 order: 2
 status: draft
 apis: ["layout", "prepare"]
@@ -8,6 +8,8 @@ publishedDate: "May 2026"
 ---
 
 import AmortizationCurve from "./figures/AmortizationCurve.astro";
+import CrossoverPoint from "./figures/CrossoverPoint.astro";
+import FirstRenderVsRelayout from "./figures/FirstRenderVsRelayout.astro";
 
 ## Hypothesis
 
@@ -18,3 +20,19 @@ Canvas. This experiment estimates that breakeven from bulk timing data.
 ## Amortization curve
 
 <AmortizationCurve />
+
+## Crossover point
+
+Total first-render time (`prepareMs` + layout p50) against N. Callouts mark
+where Pretext crosses below `dom-batched` and below `dom-thrashed` inside the
+measured range. If Pretext is already lower at N=10, or never lower by N=10000,
+the caption says so without extrapolating.
+
+<CrossoverPoint />
+
+## First-render vs re-layout
+
+Paired bars at N = 1000. Pretext first-render splits prepare and layout;
+re-layout is layout only after a single width change 600px to 480px.
+
+<FirstRenderVsRelayout />

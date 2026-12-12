@@ -41,8 +41,15 @@ export interface MeasuredPoint {
   amortizedUs: number | null;
   /** Median prepare+layout p50 in ms for first-render. Null for gaps and re-layout. */
   totalMs: number | null;
+  /**
+   * Median prepareMs across ok first-render runs. Null for gaps and for re-layout
+   * (re-layout figures use layout p50 only; prepare is a first-render sunk cost).
+   */
+  prepareMs: number | null;
   /** Median layout-only p50 in ms across ok runs. Null when gap. */
   layoutP50Ms: number | null;
+  /** How many of the contributing runs set didNotConverge on this cell. */
+  didNotConvergeRuns: number;
   runsUsed: number;
   status: PointStatus;
   stopReason?: "timed-budget" | "wall-cap";
@@ -76,6 +83,7 @@ export interface Exp02RunLike {
 export interface PerRunCellValue {
   amortizedMs: number | null;
   totalMs: number | null;
+  prepareMs: number | null;
   layoutP50Ms: number | null;
   status: PointStatus;
   stopReason?: "timed-budget" | "wall-cap";
@@ -98,6 +106,7 @@ export function classifyCell(cell: Exp02CellLike): PerRunCellValue {
     return {
       amortizedMs: null,
       totalMs: null,
+      prepareMs: null,
       layoutP50Ms: null,
       status: "no-samples",
       stopReason,
@@ -113,6 +122,7 @@ export function classifyCell(cell: Exp02CellLike): PerRunCellValue {
       return {
         amortizedMs: null,
         totalMs: null,
+        prepareMs: null,
         layoutP50Ms: null,
         status: "below-resolution",
         stopReason,
@@ -121,6 +131,7 @@ export function classifyCell(cell: Exp02CellLike): PerRunCellValue {
     return {
       amortizedMs: null,
       totalMs: null,
+      prepareMs: null,
       layoutP50Ms,
       status: "ok",
       stopReason,
@@ -134,6 +145,7 @@ export function classifyCell(cell: Exp02CellLike): PerRunCellValue {
     return {
       amortizedMs: null,
       totalMs: null,
+      prepareMs: null,
       layoutP50Ms: null,
       status: "below-resolution",
       stopReason,
@@ -143,6 +155,7 @@ export function classifyCell(cell: Exp02CellLike): PerRunCellValue {
   return {
     amortizedMs,
     totalMs,
+    prepareMs,
     layoutP50Ms,
     status: "ok",
     stopReason,
@@ -242,7 +255,9 @@ export function aggregateExp02Measured(
     n: number;
     okAmortizedMs: number[];
     okTotalMs: number[];
+    okPrepareMs: number[];
     okLayoutP50Ms: number[];
+    didNotConvergeRuns: number;
     gapStatuses: PointStatus[];
     stopReasons: Array<"timed-budget" | "wall-cap">;
   };
@@ -266,11 +281,17 @@ export function aggregateExp02Measured(
             n,
             okAmortizedMs: [],
             okTotalMs: [],
+            okPrepareMs: [],
             okLayoutP50Ms: [],
+            didNotConvergeRuns: 0,
             gapStatuses: [],
             stopReasons: [],
           };
           buckets.set(key, bucket);
+        }
+
+        if (cell.didNotConverge) {
+          bucket.didNotConvergeRuns += 1;
         }
 
         const classified = classifyCell(cell);
@@ -279,9 +300,14 @@ export function aggregateExp02Measured(
             throw new Error("ok cell missing layoutP50Ms");
           }
           bucket.okLayoutP50Ms.push(classified.layoutP50Ms);
-          if (classified.amortizedMs !== null && classified.totalMs !== null) {
+          if (
+            classified.amortizedMs !== null &&
+            classified.totalMs !== null &&
+            classified.prepareMs !== null
+          ) {
             bucket.okAmortizedMs.push(classified.amortizedMs);
             bucket.okTotalMs.push(classified.totalMs);
+            bucket.okPrepareMs.push(classified.prepareMs);
           }
         } else {
           bucket.gapStatuses.push(classified.status);
@@ -307,7 +333,10 @@ export function aggregateExp02Measured(
             : null,
         totalMs:
           bucket.okTotalMs.length > 0 ? median(bucket.okTotalMs) : null,
+        prepareMs:
+          bucket.okPrepareMs.length > 0 ? median(bucket.okPrepareMs) : null,
         layoutP50Ms: median(bucket.okLayoutP50Ms),
+        didNotConvergeRuns: bucket.didNotConvergeRuns,
         runsUsed: bucket.okLayoutP50Ms.length,
         status: "ok",
       });
@@ -325,7 +354,9 @@ export function aggregateExp02Measured(
       n: bucket.n,
       amortizedUs: null,
       totalMs: null,
+      prepareMs: null,
       layoutP50Ms: null,
+      didNotConvergeRuns: bucket.didNotConvergeRuns,
       runsUsed: 0,
       status,
       ...(stopReason ? { stopReason } : {}),

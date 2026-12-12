@@ -1,0 +1,384 @@
+---
+import LineChart from "@/components/charts/LineChart.astro";
+import type { Annotation, LineStyle, MarkerShape, Series } from "@/components/charts/types";
+import {
+  dashArrayFor,
+  MARKER_HALF_SIZE_PX,
+  MARKER_RADIUS_PX,
+} from "@/components/charts/lib/style";
+import { paddedLogDomain } from "@/components/charts/lib/scale";
+import {
+  formatCrossingN,
+  notesForCrossingResult,
+} from "@/lib/figures/breakeven";
+import {
+  CROSSOVER_BASELINES,
+  CROSSOVER_SERIES,
+  crossoverMetric,
+  findCrossoverAgainstBaseline,
+  interpolateMetricAtN,
+} from "@/lib/figures/exp02-crossover";
+import {
+  EXP02_BROWSERS,
+  EXP02_CAMPAIGN_ID,
+  EXP02_RUNS_PER_BROWSER,
+  pointsFor,
+  type Exp02Browser,
+  type MeasuredPoint,
+} from "@/lib/figures/exp02-measured";
+import { loadExp02Measured } from "@/lib/figures/load-exp02";
+
+const measured = loadExp02Measured(EXP02_CAMPAIGN_ID);
+const firstRender = pointsFor(measured, { scenario: "first-render" });
+const reLayout = pointsFor(measured, { scenario: "re-layout" });
+
+const CANVAS_SERIES_COLOR = "#d9c8a8";
+const SERIES_STROKE_WIDTH = 2;
+const N_DOMAIN: [number, number] = [10, 10_000];
+const N_TICKS = [10, 100, 1000, 10_000] as const;
+const PANEL_WIDTH_PX = 240;
+const PANEL_HEIGHT_PX = 320;
+const LEGEND_SWATCH_WIDTH_PX = 40;
+const LEGEND_SWATCH_HEIGHT_PX = 12;
+const LEGEND_LINE_Y_PX = LEGEND_SWATCH_HEIGHT_PX / 2;
+const LEGEND_LINE_INSET_PX = 2;
+
+const SHORT_BASELINE_LABEL: Record<(typeof CROSSOVER_BASELINES)[number], string> = {
+  "dom-batched": "batched",
+  "dom-thrashed": "thrashed",
+};
+
+type StrategyStyle = {
+  label: string;
+  color: string;
+  lineStyle: LineStyle;
+  marker: MarkerShape;
+};
+
+const STRATEGY_STYLE: Record<(typeof CROSSOVER_SERIES)[number], StrategyStyle> = {
+  pretext: {
+    label: "pretext",
+    color: "var(--color-accent)",
+    lineStyle: "solid",
+    marker: "circle",
+  },
+  "dom-batched": {
+    label: "dom-batched",
+    color: "var(--color-fg)",
+    lineStyle: "dashed",
+    marker: "square",
+  },
+  "dom-thrashed": {
+    label: "dom-thrashed",
+    color: "var(--color-muted)",
+    lineStyle: "dotted",
+    marker: "triangle",
+  },
+  canvas: {
+    label: "canvas",
+    color: CANVAS_SERIES_COLOR,
+    lineStyle: "dashdot",
+    marker: "diamond",
+  },
+};
+
+const okYs = firstRender
+  .map((p) => crossoverMetric(p))
+  .filter((y): y is number => y !== null && y > 0);
+const yDomain = paddedLogDomain(okYs);
+
+function seriesForBrowser(browser: Exp02Browser): Series[] {
+  return CROSSOVER_SERIES.map((strategy) => {
+    const style = STRATEGY_STYLE[strategy];
+    const points = pointsFor(firstRender, {
+      scenario: "first-render",
+      browser,
+      strategy,
+    }).map((point) => ({
+      x: point.n,
+      y: crossoverMetric(point),
+    }));
+    return {
+      id: `${browser}-${strategy}`,
+      label: style.label,
+      color: style.color,
+      lineStyle: style.lineStyle,
+      strokeWidth: SERIES_STROKE_WIDTH,
+      marker: style.marker,
+      points,
+    };
+  });
+}
+
+function annotationsForBrowser(browser: Exp02Browser): {
+  annotations: Annotation[];
+  notes: string[];
+} {
+  const pretext = pointsFor(firstRender, {
+    scenario: "first-render",
+    browser,
+    strategy: "pretext",
+  });
+  const annotations: Annotation[] = [];
+  const notes: string[] = [];
+
+  for (const baseline of CROSSOVER_BASELINES) {
+    const result = findCrossoverAgainstBaseline(
+      firstRender,
+      browser,
+      "first-render",
+      baseline,
+    );
+
+    if (result.kind === "crossings") {
+      const below = result.crossings.filter((c) => c.direction === "pretext-below");
+      for (const crossing of below) {
+        const y = interpolateMetricAtN(pretext, crossing.n);
+        if (y === null) continue;
+        const slot = annotations.length;
+        annotations.push({
+          x: crossing.n,
+          y,
+          label: `${formatCrossingN(crossing.n)} ${SHORT_BASELINE_LABEL[baseline]}`,
+          color: "var(--color-accent)",
+          labelSide: slot % 2 === 0 ? "above" : "below",
+        });
+      }
+    }
+
+    notes.push(...notesForCrossingResult(browser, baseline, result));
+  }
+
+  return { annotations, notes };
+}
+
+function gapNote(point: MeasuredPoint): string | null {
+  if (point.status === "below-resolution") {
+    return `${point.browser} ${point.strategy} at N = ${point.n} is not plotted: total time rounded to 0 ms, below the timer step.`;
+  }
+  if (point.status === "no-samples") {
+    const reason = point.stopReason === "wall-cap" ? "wall-cap" : point.stopReason ?? "no samples";
+    return `${point.browser} ${point.strategy} at N = ${point.n} is not plotted (${reason}).`;
+  }
+  return null;
+}
+
+const gapNotes: string[] = [];
+for (const point of firstRender) {
+  const note = gapNote(point);
+  if (note) gapNotes.push(note);
+}
+
+const reLayoutNotes: string[] = [];
+for (const browser of EXP02_BROWSERS) {
+  for (const baseline of CROSSOVER_BASELINES) {
+    const result = findCrossoverAgainstBaseline(
+      reLayout,
+      browser,
+      "re-layout",
+      baseline,
+    );
+    reLayoutNotes.push(
+      ...notesForCrossingResult(browser, baseline, result).map(
+        (note) => `Re-layout ${note}`,
+      ),
+    );
+  }
+}
+
+const panels = EXP02_BROWSERS.map((browser) => {
+  const { annotations, notes } = annotationsForBrowser(browser);
+  return {
+    browser,
+    series: seriesForBrowser(browser),
+    annotations,
+    notes,
+  };
+});
+
+const legendItems = CROSSOVER_SERIES.map((strategy) => ({
+  strategy,
+  ...STRATEGY_STYLE[strategy],
+}));
+
+const figureNotes = [
+  ...new Set([
+    ...gapNotes,
+    ...panels.flatMap((panel) => panel.notes),
+    ...reLayoutNotes,
+  ]),
+];
+
+const legendSwatchViewBox = `0 0 ${LEGEND_SWATCH_WIDTH_PX} ${LEGEND_SWATCH_HEIGHT_PX}`;
+const legendLineX1 = LEGEND_LINE_INSET_PX;
+const legendLineX2 = LEGEND_SWATCH_WIDTH_PX - LEGEND_LINE_INSET_PX;
+const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
+---
+
+<figure class="crossover-point">
+  <div class="crossover-point__legend" aria-label="Strategy legend">
+    {
+      legendItems.map((item) => (
+        <div class="crossover-point__legend-item">
+          <svg
+            class="crossover-point__legend-swatch"
+            viewBox={legendSwatchViewBox}
+            aria-hidden="true"
+          >
+            <line
+              x1={legendLineX1}
+              y1={LEGEND_LINE_Y_PX}
+              x2={legendLineX2}
+              y2={LEGEND_LINE_Y_PX}
+              stroke={item.color}
+              stroke-width={SERIES_STROKE_WIDTH}
+              stroke-dasharray={dashArrayFor(item.lineStyle)}
+            />
+            {
+              item.marker === "circle" ? (
+                <circle
+                  cx={legendMarkerCx}
+                  cy={LEGEND_LINE_Y_PX}
+                  r={MARKER_RADIUS_PX}
+                  fill={item.color}
+                />
+              ) : item.marker === "square" ? (
+                <rect
+                  x={legendMarkerCx - MARKER_HALF_SIZE_PX}
+                  y={LEGEND_LINE_Y_PX - MARKER_HALF_SIZE_PX}
+                  width={MARKER_HALF_SIZE_PX * 2}
+                  height={MARKER_HALF_SIZE_PX * 2}
+                  fill={item.color}
+                />
+              ) : item.marker === "triangle" ? (
+                <path
+                  d={`M${legendMarkerCx} ${LEGEND_LINE_Y_PX - MARKER_HALF_SIZE_PX * 1.3} L${legendMarkerCx + MARKER_HALF_SIZE_PX * 1.7} ${LEGEND_LINE_Y_PX + MARKER_HALF_SIZE_PX * 1.3} L${legendMarkerCx - MARKER_HALF_SIZE_PX * 1.7} ${LEGEND_LINE_Y_PX + MARKER_HALF_SIZE_PX * 1.3} Z`}
+                  fill={item.color}
+                />
+              ) : (
+                <path
+                  d={`M${legendMarkerCx} ${LEGEND_LINE_Y_PX - MARKER_HALF_SIZE_PX * 1.3} L${legendMarkerCx + MARKER_HALF_SIZE_PX * 1.7} ${LEGEND_LINE_Y_PX} L${legendMarkerCx} ${LEGEND_LINE_Y_PX + MARKER_HALF_SIZE_PX * 1.3} L${legendMarkerCx - MARKER_HALF_SIZE_PX * 1.7} ${LEGEND_LINE_Y_PX} Z`}
+                  fill={item.color}
+                />
+              )
+            }
+          </svg>
+          <span>{item.label}</span>
+        </div>
+      ))
+    }
+  </div>
+
+  <div class="crossover-point__panels">
+    {
+      panels.map((panel) => (
+        <div class="crossover-point__panel">
+          <LineChart
+            title={panel.browser}
+            series={panel.series}
+            xScale="log"
+            yScale="log"
+            xLabel="N (paragraphs)"
+            yLabel="total time (ms)"
+            xDomain={N_DOMAIN}
+            yDomain={yDomain}
+            xTicks={[...N_TICKS]}
+            annotations={panel.annotations}
+            showYAxisLabels={true}
+            width={PANEL_WIDTH_PX}
+            height={PANEL_HEIGHT_PX}
+          />
+        </div>
+      ))
+    }
+  </div>
+
+  <figcaption class="crossover-point__caption">
+    <p class="crossover-point__source">
+      Campaign {EXP02_CAMPAIGN_ID}: median of {EXP02_RUNS_PER_BROWSER} accepted runs per
+      browser on a real consumer Mac mini M4. First-render total time is prepareMs + layout
+      p50. Terracotta callouts mark where Pretext crosses below each DOM baseline inside
+      N = 10..10000; the chart does not extrapolate past measured points. Dataset is
+      warm-cache (AXV-629 pending).
+    </p>
+    {
+      figureNotes.length > 0 && (
+        <ul class="crossover-point__notes">
+          {figureNotes.map((note) => (
+            <li>{note}</li>
+          ))}
+        </ul>
+      )
+    }
+  </figcaption>
+</figure>
+
+<style>
+  .crossover-point {
+    margin: 1.5rem 0 2.5rem;
+    width: 100%;
+  }
+
+  .crossover-point__legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 18px;
+    margin-bottom: 18px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1;
+    color: var(--color-muted);
+  }
+
+  .crossover-point__legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .crossover-point__legend-swatch {
+    width: 40px;
+    height: 12px;
+    flex: 0 0 auto;
+  }
+
+  .crossover-point__panels {
+    display: flex;
+    gap: 24px;
+    width: 100%;
+  }
+
+  .crossover-point__panel {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .crossover-point__caption {
+    margin-top: 14px;
+    color: var(--color-muted);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  .crossover-point__source {
+    margin: 0;
+  }
+
+  .crossover-point__notes {
+    margin: 10px 0 0;
+    padding-left: 1.1rem;
+  }
+
+  .crossover-point__notes li {
+    margin: 0.25rem 0;
+  }
+
+  @media (max-width: 720px) {
+    .crossover-point__panels {
+      flex-direction: column;
+      gap: 12px;
+    }
+  }
+</style>

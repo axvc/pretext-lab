@@ -29,13 +29,23 @@ function byN(points: readonly CrossingSeriesPoint[]): Map<number, number | null>
   return map;
 }
 
+/** Coarse rounding for interpolated crossing labels (about two significant digits). */
+const CROSSING_N_LARGE_THRESHOLD = 1000;
+const CROSSING_N_LARGE_STEP = 100;
+const CROSSING_N_MID_THRESHOLD = 100;
+const CROSSING_N_MID_STEP = 10;
+
 /**
  * Round an interpolated N to about two significant digits (no hedge word).
  */
 export function roundCrossingN(n: number): string {
   if (!Number.isFinite(n) || n <= 0) return String(n);
-  if (n >= 1000) return String(Math.round(n / 100) * 100);
-  if (n >= 100) return String(Math.round(n / 10) * 10);
+  if (n >= CROSSING_N_LARGE_THRESHOLD) {
+    return String(Math.round(n / CROSSING_N_LARGE_STEP) * CROSSING_N_LARGE_STEP);
+  }
+  if (n >= CROSSING_N_MID_THRESHOLD) {
+    return String(Math.round(n / CROSSING_N_MID_STEP) * CROSSING_N_MID_STEP);
+  }
   return String(Math.round(n));
 }
 

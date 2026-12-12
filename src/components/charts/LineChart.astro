@@ -1,13 +1,24 @@
 ---
-import type { LineChartProps, LineStyle, MarkerShape, SeriesPoint } from "./types";
+import type { LineChartProps, MarkerShape, SeriesPoint } from "./types";
 import {
   logTicks,
   makeScale,
   paddedLinearDomain,
   paddedLogDomain,
 } from "./lib/scale";
+import {
+  ANNOTATION_DOT_RADIUS_PX,
+  ANNOTATION_FLIP_RIGHT_FRACTION,
+  ANNOTATION_LABEL_OFFSET_PX,
+  DEFAULT_SERIES_STROKE_WIDTH,
+  MARKER_HALF_SIZE_PX,
+  MARKER_RADIUS_PX,
+  MARKER_STROKE_WIDTH_PX,
+  dashArrayFor,
+} from "./lib/style";
 
 type Props = LineChartProps;
+type PlottedPoint = { x: number; y: number };
 
 const {
   series,
@@ -76,9 +87,9 @@ function formatTick(value: number): string {
 }
 
 /** Split at null y so gaps break the path instead of connecting across. */
-function segmentsFor(points: SeriesPoint[]): SeriesPoint[][] {
-  const segments: SeriesPoint[][] = [];
-  let current: SeriesPoint[] = [];
+function segmentsFor(points: SeriesPoint[]): PlottedPoint[][] {
+  const segments: PlottedPoint[][] = [];
+  let current: PlottedPoint[] = [];
   for (const point of points) {
     if (point.y === null) {
       if (current.length > 0) {
@@ -87,31 +98,23 @@ function segmentsFor(points: SeriesPoint[]): SeriesPoint[][] {
       }
       continue;
     }
-    current.push(point);
+    current.push({ x: point.x, y: point.y });
   }
   if (current.length > 0) segments.push(current);
   return segments;
 }
 
-function pathFor(points: SeriesPoint[]): string {
+/** Build an SVG path from gap-free plotted points (null y already removed). */
+function pathFor(points: PlottedPoint[]): string {
   return points
-    .map((p, i) => {
-      const y = p.y;
-      if (y === null) return "";
-      return `${i === 0 ? "M" : "L"} ${xs(p.x).toFixed(2)} ${ys(y).toFixed(2)}`;
-    })
-    .filter(Boolean)
+    .map(
+      (p, i) =>
+        `${i === 0 ? "M" : "L"} ${xs(p.x).toFixed(2)} ${ys(p.y).toFixed(2)}`,
+    )
     .join(" ");
 }
 
-function dashArray(style: LineStyle): string | undefined {
-  if (style === "dashed") return "6 4";
-  if (style === "dotted") return "1 5";
-  if (style === "dashdot") return "8 3 2 3";
-  return undefined;
-}
-
-function markerPath(shape: MarkerShape, cx: number, cy: number, size = 3.5): string {
+function markerPath(shape: MarkerShape, cx: number, cy: number, size = MARKER_HALF_SIZE_PX): string {
   switch (shape) {
     case "circle":
       return "";
@@ -267,8 +270,8 @@ const renderedSeries = series.map((s) => ({
             <path
               d={pathFor(segment)}
               stroke={s.color}
-              stroke-width={s.strokeWidth ?? 1.5}
-              stroke-dasharray={dashArray(s.lineStyle)}
+              stroke-width={s.strokeWidth ?? DEFAULT_SERIES_STROKE_WIDTH}
+              stroke-dasharray={dashArrayFor(s.lineStyle)}
               fill="none"
               stroke-linejoin="round"
               stroke-linecap="round"
@@ -285,10 +288,10 @@ const renderedSeries = series.map((s) => ({
                   <circle
                     cx={cx}
                     cy={cy}
-                    r={3.2}
+                    r={MARKER_RADIUS_PX}
                     fill={s.color}
                     stroke="var(--color-bg, #111)"
-                    stroke-width={0.75}
+                    stroke-width={MARKER_STROKE_WIDTH_PX}
                   />
                 );
               }
@@ -297,7 +300,7 @@ const renderedSeries = series.map((s) => ({
                   d={markerPath(s.marker!, cx, cy)}
                   fill={s.color}
                   stroke="var(--color-bg, #111)"
-                  stroke-width={0.75}
+                  stroke-width={MARKER_STROKE_WIDTH_PX}
                 />
               );
             })}
@@ -311,25 +314,25 @@ const renderedSeries = series.map((s) => ({
       annotations.map((a) => {
         const cx = xs(a.x);
         const cy = ys(a.y);
-        const nearRight = cx > PAD.left + plotW * 0.62;
+        const nearRight = cx > PAD.left + plotW * ANNOTATION_FLIP_RIGHT_FRACTION;
         const side =
           a.labelSide ?? (nearRight ? "left" : "right");
-        let labelX = cx + 8;
-        let labelY = cy - 8;
+        let labelX = cx + ANNOTATION_LABEL_OFFSET_PX.side;
+        let labelY = cy - ANNOTATION_LABEL_OFFSET_PX.side;
         let anchor: "start" | "end" | "middle" = "start";
         if (side === "left") {
-          labelX = cx - 8;
+          labelX = cx - ANNOTATION_LABEL_OFFSET_PX.side;
           anchor = "end";
         } else if (side === "right") {
-          labelX = cx + 8;
+          labelX = cx + ANNOTATION_LABEL_OFFSET_PX.side;
           anchor = "start";
         } else if (side === "above") {
           labelX = cx;
-          labelY = cy - 12;
+          labelY = cy - ANNOTATION_LABEL_OFFSET_PX.above;
           anchor = "middle";
         } else if (side === "below") {
           labelX = cx;
-          labelY = cy + 16;
+          labelY = cy + ANNOTATION_LABEL_OFFSET_PX.below;
           anchor = "middle";
         }
         return (
@@ -337,7 +340,7 @@ const renderedSeries = series.map((s) => ({
             <circle
               cx={cx}
               cy={cy}
-              r={3.5}
+              r={ANNOTATION_DOT_RADIUS_PX}
               fill={a.color ?? "var(--color-accent)"}
             />
             <text

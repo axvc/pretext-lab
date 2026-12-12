@@ -11,6 +11,9 @@ export const EXP02_CAMPAIGN_ID = "exp02-matrix-20261210" as const;
 export const EXP02_EXPECTED_RUNS = 9 as const;
 export const EXP02_RUNS_PER_BROWSER = 3 as const;
 
+/** Convert amortized ms/paragraph to the figure unit (microseconds). */
+export const US_PER_MS = 1000;
+
 export const EXP02_BROWSERS = ["Chrome", "Firefox", "Safari"] as const;
 export const EXP02_STRATEGIES = [
   "dom-batched",
@@ -300,7 +303,7 @@ export function aggregateExp02Measured(
         n: bucket.n,
         amortizedUs:
           bucket.okAmortizedMs.length > 0
-            ? median(bucket.okAmortizedMs) * 1000
+            ? median(bucket.okAmortizedMs) * US_PER_MS
             : null,
         totalMs:
           bucket.okTotalMs.length > 0 ? median(bucket.okTotalMs) : null,

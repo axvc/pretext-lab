@@ -1,6 +1,12 @@
 ---
 import LineChart from "@/components/charts/LineChart.astro";
 import type { Annotation, LineStyle, MarkerShape, Series } from "@/components/charts/types";
+import {
+  dashArrayFor,
+  MARKER_HALF_SIZE_PX,
+  MARKER_RADIUS_PX,
+} from "@/components/charts/lib/style";
+import { paddedLogDomain } from "@/components/charts/lib/scale";
 import { findCrossings, formatCrossingN, notesForCrossingResult } from "@/lib/figures/breakeven";
 import {
   EXP02_BROWSERS,
@@ -13,10 +19,25 @@ import {
   type MeasuredPoint,
 } from "@/lib/figures/exp02-measured";
 import { loadExp02Measured } from "@/lib/figures/load-exp02";
-import { paddedLogDomain } from "@/components/charts/lib/scale";
 
 const measured = loadExp02Measured(EXP02_CAMPAIGN_ID);
 const firstRender = pointsFor(measured, { scenario: "first-render" });
+
+/** Canvas beige kept outside the semantic CSS tokens (fg / muted / accent). */
+const CANVAS_SERIES_COLOR = "#d9c8a8";
+const SERIES_STROKE_WIDTH = 2;
+
+/** Measured N grid extent for the amortization panels. */
+const N_DOMAIN: [number, number] = [10, 10_000];
+const N_TICKS = [10, 100, 1000, 10_000] as const;
+
+const PANEL_WIDTH_PX = 240;
+const PANEL_HEIGHT_PX = 320;
+
+const LEGEND_SWATCH_WIDTH_PX = 40;
+const LEGEND_SWATCH_HEIGHT_PX = 12;
+const LEGEND_LINE_Y_PX = LEGEND_SWATCH_HEIGHT_PX / 2;
+const LEGEND_LINE_INSET_PX = 2;
 
 type StrategyStyle = {
   label: string;
@@ -46,14 +67,17 @@ const STRATEGY_STYLE: Record<Exp02Strategy, StrategyStyle> = {
   },
   canvas: {
     label: "canvas",
-    color: "#d9c8a8",
+    color: CANVAS_SERIES_COLOR,
     lineStyle: "dashdot",
     marker: "diamond",
   },
 };
 
-const X_DOMAIN: [number, number] = [10, 10_000];
-const X_TICKS = [10, 100, 1000, 10_000];
+const BREAKEVEN_BASELINES = ["dom-batched", "dom-thrashed"] as const;
+const SHORT_BASELINE_LABEL: Record<(typeof BREAKEVEN_BASELINES)[number], string> = {
+  "dom-batched": "batched",
+  "dom-thrashed": "thrashed",
+};
 
 const okYs = firstRender
   .map((p) => p.amortizedUs)
@@ -74,7 +98,7 @@ function seriesForBrowser(browser: Exp02Browser): Series[] {
       label: style.label,
       color: style.color,
       lineStyle: style.lineStyle,
-      strokeWidth: 2,
+      strokeWidth: SERIES_STROKE_WIDTH,
       marker: style.marker,
       points,
     };
@@ -93,18 +117,21 @@ function interpolateYAtN(points: MeasuredPoint[], n: number): number | null {
     .filter((p) => p.amortizedUs !== null && p.amortizedUs > 0)
     .sort((a, b) => a.n - b.n);
   if (ok.length === 0) return null;
-  if (n <= ok[0]!.n) return ok[0]!.amortizedUs;
-  if (n >= ok[ok.length - 1]!.n) return ok[ok.length - 1]!.amortizedUs;
+  const first = ok[0]!;
+  const last = ok[ok.length - 1]!;
+  if (n <= first.n) return first.amortizedUs;
+  if (n >= last.n) return last.amortizedUs;
 
   for (let i = 0; i < ok.length - 1; i++) {
-    const a = ok[i]!;
-    const b = ok[i + 1]!;
-    if (n < a.n || n > b.n) continue;
-    if (a.amortizedUs === null || b.amortizedUs === null) return null;
+    const left = ok[i]!;
+    const right = ok[i + 1]!;
+    if (n < left.n || n > right.n) continue;
+    if (left.amortizedUs === null || right.amortizedUs === null) return null;
     const t =
-      (Math.log(n) - Math.log(a.n)) / (Math.log(b.n) - Math.log(a.n));
+      (Math.log(n) - Math.log(left.n)) / (Math.log(right.n) - Math.log(left.n));
     const logY =
-      Math.log(a.amortizedUs) + t * (Math.log(b.amortizedUs) - Math.log(a.amortizedUs));
+      Math.log(left.amortizedUs) +
+      t * (Math.log(right.amortizedUs) - Math.log(left.amortizedUs));
     return Math.exp(logY);
   }
   return null;
@@ -121,12 +148,8 @@ function annotationsForBrowser(browser: Exp02Browser): {
   });
   const annotations: Annotation[] = [];
   const notes: string[] = [];
-  const shortBaseline: Record<"dom-batched" | "dom-thrashed", string> = {
-    "dom-batched": "batched",
-    "dom-thrashed": "thrashed",
-  };
 
-  for (const baseline of ["dom-batched", "dom-thrashed"] as const) {
+  for (const baseline of BREAKEVEN_BASELINES) {
     const baselinePoints = pointsFor(firstRender, {
       scenario: "first-render",
       browser,
@@ -147,7 +170,7 @@ function annotationsForBrowser(browser: Exp02Browser): {
         annotations.push({
           x: crossing.n,
           y,
-          label: `${formatCrossingN(crossing.n)} ${shortBaseline[baseline]}`,
+          label: `${formatCrossingN(crossing.n)} ${SHORT_BASELINE_LABEL[baseline]}`,
           color: "var(--color-accent)",
           // Alternate above/below so nearby Firefox crossings stay readable.
           labelSide: slot % 2 === 0 ? "above" : "below",
@@ -196,6 +219,11 @@ const figureNotes = [
     ...panels.flatMap((panel) => panel.notes),
   ]),
 ];
+
+const legendSwatchViewBox = `0 0 ${LEGEND_SWATCH_WIDTH_PX} ${LEGEND_SWATCH_HEIGHT_PX}`;
+const legendLineX1 = LEGEND_LINE_INSET_PX;
+const legendLineX2 = LEGEND_SWATCH_WIDTH_PX - LEGEND_LINE_INSET_PX;
+const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
 ---
 
 <figure class="amortization-curve">
@@ -205,35 +233,44 @@ const figureNotes = [
         <div class="amortization-curve__legend-item">
           <svg
             class="amortization-curve__legend-swatch"
-            viewBox="0 0 40 12"
+            viewBox={legendSwatchViewBox}
             aria-hidden="true"
           >
             <line
-              x1="2"
-              y1="6"
-              x2="38"
-              y2="6"
+              x1={legendLineX1}
+              y1={LEGEND_LINE_Y_PX}
+              x2={legendLineX2}
+              y2={LEGEND_LINE_Y_PX}
               stroke={item.color}
-              stroke-width="2"
-              stroke-dasharray={
-                item.lineStyle === "dashed"
-                  ? "6 4"
-                  : item.lineStyle === "dotted"
-                    ? "1 5"
-                    : item.lineStyle === "dashdot"
-                      ? "8 3 2 3"
-                      : undefined
-              }
+              stroke-width={SERIES_STROKE_WIDTH}
+              stroke-dasharray={dashArrayFor(item.lineStyle)}
             />
             {
               item.marker === "circle" ? (
-                <circle cx="20" cy="6" r="3.2" fill={item.color} />
+                <circle
+                  cx={legendMarkerCx}
+                  cy={LEGEND_LINE_Y_PX}
+                  r={MARKER_RADIUS_PX}
+                  fill={item.color}
+                />
               ) : item.marker === "square" ? (
-                <rect x="16.5" y="2.5" width="7" height="7" fill={item.color} />
+                <rect
+                  x={legendMarkerCx - MARKER_HALF_SIZE_PX}
+                  y={LEGEND_LINE_Y_PX - MARKER_HALF_SIZE_PX}
+                  width={MARKER_HALF_SIZE_PX * 2}
+                  height={MARKER_HALF_SIZE_PX * 2}
+                  fill={item.color}
+                />
               ) : item.marker === "triangle" ? (
-                <path d="M20 1.5 L26 10.5 L14 10.5 Z" fill={item.color} />
+                <path
+                  d={`M${legendMarkerCx} ${LEGEND_LINE_Y_PX - MARKER_HALF_SIZE_PX * 1.3} L${legendMarkerCx + MARKER_HALF_SIZE_PX * 1.7} ${LEGEND_LINE_Y_PX + MARKER_HALF_SIZE_PX * 1.3} L${legendMarkerCx - MARKER_HALF_SIZE_PX * 1.7} ${LEGEND_LINE_Y_PX + MARKER_HALF_SIZE_PX * 1.3} Z`}
+                  fill={item.color}
+                />
               ) : (
-                <path d="M20 1.5 L26 6 L20 10.5 L14 6 Z" fill={item.color} />
+                <path
+                  d={`M${legendMarkerCx} ${LEGEND_LINE_Y_PX - MARKER_HALF_SIZE_PX * 1.3} L${legendMarkerCx + MARKER_HALF_SIZE_PX * 1.7} ${LEGEND_LINE_Y_PX} L${legendMarkerCx} ${LEGEND_LINE_Y_PX + MARKER_HALF_SIZE_PX * 1.3} L${legendMarkerCx - MARKER_HALF_SIZE_PX * 1.7} ${LEGEND_LINE_Y_PX} Z`}
+                  fill={item.color}
+                />
               )
             }
           </svg>
@@ -254,13 +291,13 @@ const figureNotes = [
             yScale="log"
             xLabel="N (paragraphs)"
             yLabel="per-paragraph cost (µs)"
-            xDomain={X_DOMAIN}
+            xDomain={N_DOMAIN}
             yDomain={yDomain}
-            xTicks={X_TICKS}
+            xTicks={[...N_TICKS]}
             annotations={panel.annotations}
             showYAxisLabels={true}
-            width={240}
-            height={320}
+            width={PANEL_WIDTH_PX}
+            height={PANEL_HEIGHT_PX}
           />
         </div>
       ))

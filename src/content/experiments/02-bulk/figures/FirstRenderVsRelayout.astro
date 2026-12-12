@@ -1,0 +1,256 @@
+---
+import GroupedBarChart from "@/components/charts/GroupedBarChart.astro";
+import type { BarGroup } from "@/components/charts/types";
+import {
+  EXP02_BROWSERS,
+  EXP02_CAMPAIGN_ID,
+  EXP02_RUNS_PER_BROWSER,
+  type Exp02Strategy,
+} from "@/lib/figures/exp02-measured";
+import { loadExp02Measured } from "@/lib/figures/load-exp02";
+import {
+  EXP02_RELAYOUT_WIDTH_NOTE,
+  EXP02_REPRESENTATIVE_N,
+  buildPrepareLayoutBreakdown,
+  pretextPrepareLayoutCaption,
+  type ScenarioBar,
+} from "@/lib/figures/exp02-prepare-layout";
+
+const measured = loadExp02Measured(EXP02_CAMPAIGN_ID);
+const breakdown = buildPrepareLayoutBreakdown(measured, EXP02_REPRESENTATIVE_N);
+const prepareCaptions = pretextPrepareLayoutCaption(breakdown);
+
+const CANVAS_SERIES_COLOR = "#d9c8a8";
+const PREPARE_COLOR = "var(--color-accent)";
+const LAYOUT_COLOR = "#e8a07a";
+const PANEL_WIDTH_PX = 280;
+const PANEL_HEIGHT_PX = 300;
+
+const STRATEGY_COLOR: Record<Exp02Strategy, string> = {
+  pretext: "var(--color-accent)",
+  "dom-batched": "var(--color-fg)",
+  "dom-thrashed": "var(--color-muted)",
+  canvas: CANVAS_SERIES_COLOR,
+};
+
+const SCENARIO_LABEL = {
+  "first-render": "first",
+  "re-layout": "re-lay",
+} as const;
+
+function segmentsForBar(strategy: Exp02Strategy, bar: ScenarioBar) {
+  if (bar.status !== "ok") return [];
+  return bar.segments.map((seg) => {
+    if (strategy === "pretext" && seg.id === "prepare") {
+      return {
+        id: seg.id,
+        label: seg.label,
+        value: seg.ms,
+        color: PREPARE_COLOR,
+      };
+    }
+    if (strategy === "pretext" && seg.id === "layout") {
+      return {
+        id: seg.id,
+        label: seg.label,
+        value: seg.ms,
+        color: LAYOUT_COLOR,
+      };
+    }
+    return {
+      id: seg.id,
+      label: seg.label,
+      value: seg.ms,
+      color: STRATEGY_COLOR[strategy],
+    };
+  });
+}
+
+function groupsForBrowser(
+  browserBreakdown: (typeof breakdown)[number],
+): BarGroup[] {
+  return browserBreakdown.strategies.map((strategyRow) => ({
+    id: strategyRow.strategy,
+    label: strategyRow.strategy,
+    bars: [
+      {
+        id: "first-render",
+        label: SCENARIO_LABEL["first-render"],
+        segments: segmentsForBar(strategyRow.strategy, strategyRow.firstRender),
+      },
+      {
+        id: "re-layout",
+        label: SCENARIO_LABEL["re-layout"],
+        segments: segmentsForBar(strategyRow.strategy, strategyRow.reLayout),
+      },
+    ],
+  }));
+}
+
+const okTotals = breakdown.flatMap((panel) =>
+  panel.strategies.flatMap((s) =>
+    [s.firstRender.totalMs, s.reLayout.totalMs].filter(
+      (v): v is number => v !== null && v > 0,
+    ),
+  ),
+);
+const yMax = Math.max(...okTotals, 1) * 1.08;
+
+const gapNotes: string[] = [];
+for (const panel of breakdown) {
+  for (const strategyRow of panel.strategies) {
+    for (const bar of [strategyRow.firstRender, strategyRow.reLayout]) {
+      if (bar.status === "ok") continue;
+      gapNotes.push(
+        `${panel.browser} ${strategyRow.strategy} ${bar.scenario} at N = ${panel.n} is not plotted (${bar.status}).`,
+      );
+    }
+  }
+}
+
+const figureNotes = [...new Set([...prepareCaptions, ...gapNotes])];
+---
+
+<figure class="fr-vs-rl">
+  <div class="fr-vs-rl__legend" aria-label="Bar legend">
+    <div class="fr-vs-rl__legend-item">
+      <span class="fr-vs-rl__swatch fr-vs-rl__swatch--prepare"></span>
+      <span>pretext prepare</span>
+    </div>
+    <div class="fr-vs-rl__legend-item">
+      <span class="fr-vs-rl__swatch fr-vs-rl__swatch--layout"></span>
+      <span>pretext layout</span>
+    </div>
+    <div class="fr-vs-rl__legend-item">
+      <span class="fr-vs-rl__swatch fr-vs-rl__swatch--pair"></span>
+      <span>left bar: first-render; right bar: re-layout</span>
+    </div>
+  </div>
+
+  <div class="fr-vs-rl__panels">
+    {
+      breakdown.map((panel) => (
+        <div class="fr-vs-rl__panel">
+          <GroupedBarChart
+            title={panel.browser}
+            groups={groupsForBrowser(panel)}
+            yLabel="time (ms)"
+            yDomain={[0, yMax]}
+            width={PANEL_WIDTH_PX}
+            height={PANEL_HEIGHT_PX}
+          />
+        </div>
+      ))
+    }
+  </div>
+
+  <figcaption class="fr-vs-rl__caption">
+    <p class="fr-vs-rl__source">
+      Campaign {EXP02_CAMPAIGN_ID} at N = {EXP02_REPRESENTATIVE_N}: median of{" "}
+      {EXP02_RUNS_PER_BROWSER} accepted runs per browser on a real consumer Mac mini M4.
+      Pretext first-render bars split prepare (darker) and layout (lighter); re-layout bars
+      show layout only. Other strategies use a single segment (first-render total, or
+      re-layout layout p50). {EXP02_RELAYOUT_WIDTH_NOTE}. Dataset is warm-cache
+      (AXV-629 pending). N = {EXP02_REPRESENTATIVE_N} is the smallest measured size with ok
+      samples for every strategy and scenario across {EXP02_BROWSERS.join(", ")}.
+    </p>
+    {
+      figureNotes.length > 0 && (
+        <ul class="fr-vs-rl__notes">
+          {figureNotes.map((note) => (
+            <li>{note}</li>
+          ))}
+        </ul>
+      )
+    }
+  </figcaption>
+</figure>
+
+<style>
+  .fr-vs-rl {
+    margin: 1.5rem 0 2.5rem;
+    width: 100%;
+  }
+
+  .fr-vs-rl__legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 18px;
+    margin-bottom: 18px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.2;
+    color: var(--color-muted);
+  }
+
+  .fr-vs-rl__legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .fr-vs-rl__swatch {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+  }
+
+  .fr-vs-rl__swatch--prepare {
+    background: var(--color-accent);
+  }
+
+  .fr-vs-rl__swatch--layout {
+    background: #e8a07a;
+  }
+
+  .fr-vs-rl__swatch--pair {
+    width: 28px;
+    height: 12px;
+    background: linear-gradient(
+      to right,
+      var(--color-fg) 0 45%,
+      transparent 45% 55%,
+      var(--color-muted) 55% 100%
+    );
+  }
+
+  .fr-vs-rl__panels {
+    display: flex;
+    gap: 24px;
+    width: 100%;
+  }
+
+  .fr-vs-rl__panel {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .fr-vs-rl__caption {
+    margin-top: 14px;
+    color: var(--color-muted);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  .fr-vs-rl__source {
+    margin: 0;
+  }
+
+  .fr-vs-rl__notes {
+    margin: 10px 0 0;
+    padding-left: 1.1rem;
+  }
+
+  .fr-vs-rl__notes li {
+    margin: 0.25rem 0;
+  }
+
+  @media (max-width: 720px) {
+    .fr-vs-rl__panels {
+      flex-direction: column;
+      gap: 12px;
+    }
+  }
+</style>

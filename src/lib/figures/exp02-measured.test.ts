@@ -63,6 +63,7 @@ describe("classifyCell", () => {
     );
     expect(result.status).toBe("no-samples");
     expect(result.amortizedMs).toBeNull();
+    expect(result.prepareMs).toBeNull();
     expect(result.stopReason).toBe("wall-cap");
   });
 
@@ -79,6 +80,7 @@ describe("classifyCell", () => {
     );
     expect(result.status).toBe("below-resolution");
     expect(result.amortizedMs).toBeNull();
+    expect(result.prepareMs).toBeNull();
   });
 
   it("returns ok with amortized ms when samples and value are positive", () => {
@@ -95,6 +97,7 @@ describe("classifyCell", () => {
     expect(result.status).toBe("ok");
     expect(result.amortizedMs).toBeCloseTo(0.16);
     expect(result.totalMs).toBeCloseTo(1.6);
+    expect(result.prepareMs).toBeCloseTo(1.6);
   });
 
   it("for re-layout exposes layout p50 and leaves amortized null", () => {
@@ -111,6 +114,7 @@ describe("classifyCell", () => {
     expect(result.status).toBe("ok");
     expect(result.amortizedMs).toBeNull();
     expect(result.totalMs).toBeNull();
+    expect(result.prepareMs).toBeNull();
     expect(result.layoutP50Ms).toBe(12);
   });
 });
@@ -147,6 +151,7 @@ describe("re-layout aggregation", () => {
     expect(chrome?.status).toBe("ok");
     expect(chrome?.amortizedUs).toBeNull();
     expect(chrome?.totalMs).toBeNull();
+    expect(chrome?.prepareMs).toBeNull();
     expect(chrome?.layoutP50Ms).toBe(8);
     expect(chrome?.runsUsed).toBe(3);
   });
@@ -188,6 +193,7 @@ describe("aggregateExp02Measured", () => {
     expect(chrome?.status).toBe("ok");
     // prepares 1,2,3 → median 2; amortized = 2/10 = 0.2 ms = 200 µs
     expect(chrome?.amortizedUs).toBeCloseTo(200);
+    expect(chrome?.prepareMs).toBeCloseTo(2);
     expect(chrome?.runsUsed).toBe(3);
   });
 

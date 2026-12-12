@@ -1,0 +1,235 @@
+---
+import type { GroupedBarChartProps } from "./types";
+import { makeScale, paddedLinearDomain } from "./lib/scale";
+
+type Props = GroupedBarChartProps;
+
+const {
+  groups,
+  yLabel,
+  title,
+  yDomain: explicitYDomain,
+  yTicks,
+  width = 320,
+  height = 280,
+  showYAxisLabels = true,
+} = Astro.props;
+
+const PAD = { top: 28, right: 16, bottom: 64, left: 52 } as const;
+const plotW = width - PAD.left - PAD.right;
+const plotH = height - PAD.top - PAD.bottom;
+
+const allValues = groups.flatMap((g) =>
+  g.bars.flatMap((b) => b.segments.reduce((sum, s) => sum + s.value, 0)),
+);
+const positive = allValues.filter((v) => Number.isFinite(v) && v > 0);
+const yDomain: [number, number] =
+  explicitYDomain ??
+  (positive.length > 0 ? [0, paddedLinearDomain(positive, 0.08)[1]] : [0, 1]);
+
+const ys = makeScale("linear", yDomain, [PAD.top + plotH, PAD.top]);
+const y0 = ys(0);
+
+const groupCount = Math.max(groups.length, 1);
+const groupSlot = plotW / groupCount;
+const barGap = 4;
+const groupPad = 10;
+const maxBarsInGroup = Math.max(1, ...groups.map((g) => g.bars.length));
+const barWidth = Math.max(
+  6,
+  (groupSlot - groupPad * 2 - barGap * (maxBarsInGroup - 1)) / maxBarsInGroup,
+);
+
+function niceTicks(max: number): number[] {
+  if (max <= 0) return [0];
+  const raw = max / 4;
+  const mag = 10 ** Math.floor(Math.log10(raw));
+  const norm = raw / mag;
+  const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * mag;
+  const ticks: number[] = [];
+  for (let v = 0; v <= max + step * 0.01; v += step) {
+    ticks.push(Number(v.toPrecision(8)));
+  }
+  return ticks;
+}
+
+const yTickValues = yTicks ?? niceTicks(yDomain[1]);
+const ariaLabel = title ? `${title}: ${yLabel}` : yLabel;
+
+function formatTick(value: number): string {
+  if (value === 0) return "0";
+  if (value >= 100) return value.toFixed(0);
+  if (value >= 10) return value.toFixed(0);
+  if (value >= 1) return value.toFixed(1);
+  return value.toPrecision(2);
+}
+
+const rendered = groups.map((group, gi) => {
+  const groupX = PAD.left + gi * groupSlot + groupPad;
+  const bars = group.bars.map((bar, bi) => {
+    const x = groupX + bi * (barWidth + barGap);
+    let cursor = 0;
+    const segments = bar.segments.map((seg) => {
+      const yTop = ys(cursor + seg.value);
+      const yBot = ys(cursor);
+      cursor += seg.value;
+      return {
+        ...seg,
+        x,
+        y: yTop,
+        width: barWidth,
+        height: Math.max(0, yBot - yTop),
+      };
+    });
+    return { ...bar, x, segments, total: cursor };
+  });
+  return {
+    ...group,
+    labelX: PAD.left + gi * groupSlot + groupSlot / 2,
+    bars,
+  };
+});
+---
+
+<svg
+  class="grouped-bar-chart"
+  viewBox={`0 0 ${width} ${height}`}
+  role="img"
+  aria-label={ariaLabel}
+  preserveAspectRatio="xMidYMid meet"
+>
+  {
+    title && (
+      <text
+        x={PAD.left + plotW / 2}
+        y={16}
+        text-anchor="middle"
+        class="grouped-bar-chart__title"
+      >
+        {title}
+      </text>
+    )
+  }
+
+  <g class="grouped-bar-chart__grid">
+    {
+      yTickValues.map((v) => (
+        <line x1={PAD.left} x2={width - PAD.right} y1={ys(v)} y2={ys(v)} />
+      ))
+    }
+  </g>
+
+  <g class="grouped-bar-chart__axis">
+    <line x1={PAD.left} x2={width - PAD.right} y1={y0} y2={y0} />
+    <line x1={PAD.left} x2={PAD.left} y1={PAD.top} y2={PAD.top + plotH} />
+  </g>
+
+  <g class="grouped-bar-chart__ticks">
+    {
+      yTickValues.map((v) => (
+        <g>
+          <line x1={PAD.left - 4} x2={PAD.left} y1={ys(v)} y2={ys(v)} />
+          {
+            showYAxisLabels && (
+              <text
+                x={PAD.left - 8}
+                y={ys(v)}
+                text-anchor="end"
+                dominant-baseline="central"
+                class="grouped-bar-chart__tick-label"
+              >
+                {formatTick(v)}
+              </text>
+            )
+          }
+        </g>
+      ))
+    }
+  </g>
+
+  {
+    showYAxisLabels && (
+      <text
+        transform={`translate(14 ${PAD.top + plotH / 2}) rotate(-90)`}
+        text-anchor="middle"
+        class="grouped-bar-chart__axis-label"
+      >
+        {yLabel}
+      </text>
+    )
+  }
+
+  <g class="grouped-bar-chart__bars">
+    {
+      rendered.map((group) => (
+        <g data-group-id={group.id}>
+          {group.bars.map((bar) => (
+            <g data-bar-id={bar.id}>
+              {bar.segments.map((seg) => (
+                <rect
+                  x={seg.x}
+                  y={seg.y}
+                  width={seg.width}
+                  height={seg.height}
+                  fill={seg.color}
+                >
+                  <title>{`${bar.label}: ${seg.label} ${formatTick(seg.value)} ms`}</title>
+                </rect>
+              ))}
+            </g>
+          ))}
+          <text
+            x={group.labelX}
+            y={height - 28}
+            text-anchor="middle"
+            class="grouped-bar-chart__group-label"
+          >
+            {group.label}
+          </text>
+        </g>
+      ))
+    }
+  </g>
+</svg>
+
+<style>
+  .grouped-bar-chart {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-width: 100%;
+  }
+
+  .grouped-bar-chart__grid line {
+    stroke: var(--color-border);
+    stroke-width: 0.5;
+  }
+
+  .grouped-bar-chart__axis line,
+  .grouped-bar-chart__ticks line {
+    stroke: var(--color-dim);
+    stroke-width: 1;
+  }
+
+  .grouped-bar-chart__tick-label,
+  .grouped-bar-chart__group-label {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-feature-settings: "tnum" 1;
+    fill: var(--color-muted);
+  }
+
+  .grouped-bar-chart__title {
+    font-family: var(--font-serif);
+    font-size: 15px;
+    font-weight: 600;
+    font-variation-settings: "SOFT" 0, "WONK" 1;
+    fill: var(--color-fg);
+  }
+
+  .grouped-bar-chart__axis-label {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    fill: var(--color-fg);
+  }
+</style>

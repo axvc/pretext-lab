@@ -284,8 +284,6 @@ type BulkCanaryPageResult = {
   canaryBatchSize: number;
   paragraphCount: number;
   nSamples: number;
-  primerCalls: number;
-  primerP50: number;
 };
 
 async function runBulkCanaryPage(
@@ -872,9 +870,6 @@ Bulk smoke:
             let canaryCell = "canvas-5000";
             let startP50: number;
             let endP50: number;
-            let canaryPrimerCalls: number | undefined;
-            let startPrimerP50: number | undefined;
-            let endPrimerP50: number | undefined;
             let page: Record<string, unknown>;
             const budgetWarnings: string[] = [];
             /** Bulk canary p50 is already a batch wall; Exp 01 multiplies p50 × batchSize. */
@@ -911,9 +906,9 @@ Bulk smoke:
                 label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
               });
 
-              // AXV-764: start and end canaries share an identical fresh-page
-              // prep so end drift measures the machine, not leftover page state
-              // after the matrix (DOM nodes / GC / caches).
+              // AXV-764 / AXV-767: start canary, main, and end canary each get a
+              // fresh page so drift measures the machine and estimate/timed cells
+              // do not inherit canary page state.
               let settledCanaryBatchSize = canaryOpts.canaryBatchSize;
               const bookends = await runBulkCanaryBookends({
                 openFresh: async () => {
@@ -933,8 +928,7 @@ Bulk smoke:
                   settledCanaryBatchSize = canaryStart.canaryBatchSize;
                   console.log(
                     `bulk canary start: cell=${canaryStart.cell} p50=${canaryStart.p50.toFixed(3)}ms ` +
-                      `batch=${canaryStart.canaryBatchSize} n=${canaryStart.nSamples} ` +
-                      `primerCalls=${canaryStart.primerCalls} primerP50=${canaryStart.primerP50.toFixed(3)}ms`,
+                      `batch=${canaryStart.canaryBatchSize} n=${canaryStart.nSamples}`,
                   );
                   return canaryStart;
                 },
@@ -992,8 +986,7 @@ Bulk smoke:
                   });
                   console.log(
                     `bulk canary end: cell=${canaryEnd.cell} p50=${canaryEnd.p50.toFixed(3)}ms ` +
-                      `batch=${canaryEnd.canaryBatchSize} ` +
-                      `primerCalls=${canaryEnd.primerCalls} primerP50=${canaryEnd.primerP50.toFixed(3)}ms`,
+                      `batch=${canaryEnd.canaryBatchSize}`,
                   );
                   return canaryEnd;
                 },
@@ -1002,19 +995,12 @@ Bulk smoke:
               canaryCell = bookends.start.cell;
               startP50 = bookends.start.p50;
               canaryBatchWallMs = bookends.start.p50;
-              canaryPrimerCalls = bookends.start.primerCalls;
-              startPrimerP50 = bookends.start.primerP50;
               if (bookends.end.cell !== canaryCell) {
                 throw new Error(
                   `bulk canary cell mismatch: start ${canaryCell} vs end ${bookends.end.cell}`,
                 );
               }
               endP50 = bookends.end.p50;
-              endPrimerP50 = bookends.end.primerP50;
-              if (bookends.end.primerCalls !== canaryPrimerCalls) {
-                // Both bookends should report the same primer count; if not, keep the larger.
-                canaryPrimerCalls = Math.max(canaryPrimerCalls, bookends.end.primerCalls);
-              }
               page = bookends.page;
             } else {
               const canaryOpts: RunOptsPage = {
@@ -1145,14 +1131,7 @@ Bulk smoke:
 
             const record = buildRunRecord({
               page: page as never,
-              canary: {
-                cell: canaryCell,
-                startP50,
-                endP50,
-                ...(canaryPrimerCalls !== undefined ? { primerCalls: canaryPrimerCalls } : {}),
-                ...(startPrimerP50 !== undefined ? { startPrimerP50 } : {}),
-                ...(endPrimerP50 !== undefined ? { endPrimerP50 } : {}),
-              },
+              canary: { cell: canaryCell, startP50, endP50 },
               host: {
                 snapshot: beforeHost,
                 machineLabel,

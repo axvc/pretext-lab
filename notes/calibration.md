@@ -587,12 +587,10 @@ Fix (AXV-765): grow the canary batch (cap 262144) until p50 ≥ `max(50 ms, 20 �
 
 ---
 
-## Stage note - Exp 02 canary primer AXV-767 (2026-12-10)
+## Stage note - Exp 02 Safari harness stability AXV-767 (2026-12-10)
 
-Diagnosis on a real consumer Mac mini M4 (Safari 27.0.1, main `3364db6`, canary batch 16000):
+On a real consumer Mac mini M4 (Safari 27.0.1), a full-grid bulk run could hang forever after the start canary at `budget: estimating bulk cells before timing...` (WebContent about 0% CPU, main thread in `mach_msg`). Canary-only controls still completed.
 
-- Canary-only runs (about 4 s, no workload between bookends) already drifted 4.7–6.3%. Full N without dom-thrashed: 9.4%. Canvas+pretext only: 6.3%. Heavy cells and thermal warnings were not the cause.
-- Probe: the first full canary measurement on a fresh page (one `measureAtBatch` of `iterations` samples) took about 64–70 ms and was noisy. The second measurement on the same page took about 51 ms with about 1% spread. Raising warmup to 60 iterations did not help.
-- Conclusion: start and end canaries were both landing on the slow first-call regime. The WebKit mechanism is unknown; treat it as a procedure artifact, not machine load. Chrome and Firefox drift on `exp02-matrix-20261210` was lower; the primer should help or stay neutral there.
+Cause: the start canary and budget estimate shared one page, and `waitForIdle` called `requestIdleCallback` with no timeout. After a heavy start canary, Safari could await idle time that never arrived.
 
-Fix (AXV-767): on each fresh canary page, discard one full canary measurement (primer), then measure the second call. Calibrate the start batch on that primed reading, with preferred headroom near 75 ms so Safari's steady-state ~51 ms at batch 16000 steps to about batch 32000 (~100 ms) without a browser-specific hardcode and without flipping to 64000 when noise sits near 100 ms. Open a fresh page before main so estimate/timed cells do not inherit canary page state (Safari could hang in `estimateBulkBudgets` when `requestIdleCallback` had no timeout). Record optional `primerCalls` / primer p50 fields on the run canary object. Drift limit stays 10%. Committed matrix `exp02-matrix-20261210` stays valid.
+Fix kept in-tree: give `requestIdleCallback` a timeout plus a hard `setTimeout` fallback; open a fresh `/bench/bulk` page before main after the start canary; fail stuck estimate/runBulk steps with a labeled page-step timeout. Drift limit stays 10%. Safari end-of-run canary drift investigation remains open on AXV-767. Committed matrix `exp02-matrix-20261210` stays valid.

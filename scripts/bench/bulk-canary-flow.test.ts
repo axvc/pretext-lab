@@ -77,28 +77,22 @@ describe("runBulkCanaryBookends", () => {
 
 describe("assertBulkCanaryPageResult", () => {
   const ok = {
-    cell: "canvas-first-render-n10-canaryx32000",
-    p50: 128,
-    canaryBatchSize: 32000,
-    primerCalls: 1,
-    primerP50: 130,
+    cell: "canvas-first-render-n10-canaryx16000",
+    p50: 65,
+    canaryBatchSize: 16000,
   };
 
-  it("accepts a primed canary result", () => {
+  it("accepts a canary result with positive p50", () => {
     expect(() => assertBulkCanaryPageResult(ok)).not.toThrow();
-  });
-
-  it("rejects missing primer fields", () => {
-    expect(() =>
-      assertBulkCanaryPageResult({
-        cell: ok.cell,
-        p50: ok.p50,
-        canaryBatchSize: ok.canaryBatchSize,
-      }),
-    ).toThrow(/primer missing or invalid/);
   });
 
   it("rejects non-positive measured p50", () => {
     expect(() => assertBulkCanaryPageResult({ ...ok, p50: 0 })).toThrow(/p50 must be >0/);
+  });
+
+  it("rejects a missing cell id", () => {
+    expect(() =>
+      assertBulkCanaryPageResult({ p50: 65, canaryBatchSize: 16000 }),
+    ).toThrow(/cell missing or invalid/);
   });
 });

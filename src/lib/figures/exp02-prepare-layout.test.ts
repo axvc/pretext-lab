@@ -10,11 +10,14 @@ import {
   type Exp02RunLike,
 } from "./exp02-measured";
 import {
+  EXP02_PRETEXT_STACK_NOTE,
   EXP02_RELAYOUT_WIDTH_NOTE,
   EXP02_REPRESENTATIVE_N,
   buildPrepareLayoutBreakdown,
+  componentSumDivergesFromTotal,
   isCompleteRepresentativeN,
   pretextPrepareLayoutCaption,
+  pretextStackDivergenceNotes,
 } from "./exp02-prepare-layout";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -96,6 +99,66 @@ describe("buildPrepareLayoutBreakdown", () => {
     expect(batched.firstRender.segments).toHaveLength(1);
     expect(batched.firstRender.segments[0]!.id).toBe("total");
     expect(batched.reLayout.segments[0]!.id).toBe("total");
+  });
+
+  it("keeps Pretext stack as component medians and totalMs as per-run total median when they diverge", () => {
+    // Three runs where median(prepare)+median(layout) != median(prepare+layout).
+    // prepare: 10, 20, 30 -> median 20; layout: 10, 50, 40 -> median 40; sum 60
+    // totals: 20, 70, 70 -> median 70
+    const runValues = [
+      { prepareMs: 10, layout: 10 },
+      { prepareMs: 20, layout: 50 },
+      { prepareMs: 30, layout: 40 },
+    ] as const;
+
+    const strategies = [
+      "pretext",
+      "dom-batched",
+      "dom-thrashed",
+      "canvas",
+    ] as const;
+
+    const runs = ["Chrome", "Firefox", "Safari"].flatMap((browser) =>
+      runValues.map((vals) =>
+        run(
+          browser,
+          strategies.flatMap((strategy) => [
+            cell({
+              strategy,
+              scenario: "first-render",
+              prepareMs: strategy === "pretext" ? vals.prepareMs : 5,
+              summary: {
+                p50: strategy === "pretext" ? vals.layout : 20,
+                n: 10,
+              },
+            }),
+            cell({
+              strategy,
+              scenario: "re-layout",
+              prepareMs: 0,
+              summary: { p50: strategy === "pretext" ? 0.8 : 10, n: 10 },
+            }),
+          ]),
+        ),
+      ),
+    );
+
+    const points = aggregateExp02Measured(runs);
+    const breakdown = buildPrepareLayoutBreakdown(points, 1000);
+    const chrome = breakdown.find((b) => b.browser === "Chrome")!;
+    const pretext = chrome.strategies.find((s) => s.strategy === "pretext")!;
+    const bar = pretext.firstRender;
+
+    expect(bar.stackSemantics).toBe("component-medians");
+    expect(bar.segments.map((s) => s.ms)).toEqual([20, 40]);
+    expect(bar.componentSumMs).toBeCloseTo(60);
+    expect(bar.totalMs).toBeCloseTo(70);
+    expect(componentSumDivergesFromTotal(bar)).toBe(true);
+
+    const notes = pretextStackDivergenceNotes(breakdown);
+    expect(notes.some((n) => n.includes("Chrome") && n.includes("60") && n.includes("70"))).toBe(
+      true,
+    );
   });
 
   it("marks missing re-layout samples as gaps without inventing bars", () => {
@@ -189,10 +252,12 @@ describe("FirstRenderVsRelayout.astro guard", () => {
     expect(source).toMatch(/loadExp02Measured/);
     expect(source).toMatch(/EXP02_REPRESENTATIVE_N/);
     expect(source).toMatch(/EXP02_RELAYOUT_WIDTH_NOTE/);
+    expect(source).toMatch(/EXP02_PRETEXT_STACK_NOTE/);
     expect(source).toMatch(/warm-cache/);
     expect(source).not.toMatch(/—/);
     expect(source).not.toMatch(/prepareMs:\s*31/);
     expect(source).not.toMatch(/layout:\s*0\.7/);
     expect(EXP02_RELAYOUT_WIDTH_NOTE).toMatch(/600px -> 480px/);
+    expect(EXP02_PRETEXT_STACK_NOTE).toMatch(/median\(prepare\)/);
   });
 });

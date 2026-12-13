@@ -283,25 +283,36 @@ const renderedSeries = series.map((s) => ({
             s.plotted.map((p) => {
               const cx = xs(p.x);
               const cy = ys(p.y);
+              const hollow = p.markerFill === "hollow";
+              const fill = hollow ? "var(--color-bg, #111)" : s.color;
+              const stroke = hollow ? s.color : "var(--color-bg, #111)";
+              const strokeWidth = hollow
+                ? MARKER_STROKE_WIDTH_PX * 1.6
+                : MARKER_STROKE_WIDTH_PX;
+              const pointTitle = p.title ?? s.label;
               if (s.marker === "circle") {
                 return (
                   <circle
                     cx={cx}
                     cy={cy}
                     r={MARKER_RADIUS_PX}
-                    fill={s.color}
-                    stroke="var(--color-bg, #111)"
-                    stroke-width={MARKER_STROKE_WIDTH_PX}
-                  />
+                    fill={fill}
+                    stroke={stroke}
+                    stroke-width={strokeWidth}
+                  >
+                    <title>{pointTitle}</title>
+                  </circle>
                 );
               }
               return (
                 <path
                   d={markerPath(s.marker!, cx, cy)}
-                  fill={s.color}
-                  stroke="var(--color-bg, #111)"
-                  stroke-width={MARKER_STROKE_WIDTH_PX}
-                />
+                  fill={fill}
+                  stroke={stroke}
+                  stroke-width={strokeWidth}
+                >
+                  <title>{pointTitle}</title>
+                </path>
               );
             })}
         </g>

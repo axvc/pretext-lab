@@ -9,16 +9,19 @@ import {
 } from "@/lib/figures/exp02-measured";
 import { loadExp02Measured } from "@/lib/figures/load-exp02";
 import {
+  EXP02_PRETEXT_STACK_NOTE,
   EXP02_RELAYOUT_WIDTH_NOTE,
   EXP02_REPRESENTATIVE_N,
   buildPrepareLayoutBreakdown,
   pretextPrepareLayoutCaption,
+  pretextStackDivergenceNotes,
   type ScenarioBar,
 } from "@/lib/figures/exp02-prepare-layout";
 
 const measured = loadExp02Measured(EXP02_CAMPAIGN_ID);
 const breakdown = buildPrepareLayoutBreakdown(measured, EXP02_REPRESENTATIVE_N);
 const prepareCaptions = pretextPrepareLayoutCaption(breakdown);
+const stackDivergenceNotes = pretextStackDivergenceNotes(breakdown);
 
 const CANVAS_SERIES_COLOR = "#d9c8a8";
 const PREPARE_COLOR = "var(--color-accent)";
@@ -38,15 +41,28 @@ const SCENARIO_LABEL = {
   "re-layout": "re-lay",
 } as const;
 
+function formatTooltipMs(ms: number): string {
+  if (ms >= 100) return ms.toFixed(0);
+  if (ms >= 10) return ms.toFixed(1);
+  if (ms >= 1) return ms.toFixed(1);
+  return ms.toFixed(2);
+}
+
 function segmentsForBar(strategy: Exp02Strategy, bar: ScenarioBar) {
   if (bar.status !== "ok") return [];
+  const totalNote =
+    bar.stackSemantics === "component-medians" && bar.totalMs !== null
+      ? `; median of per-run totals ${formatTooltipMs(bar.totalMs)} ms`
+      : "";
   return bar.segments.map((seg) => {
+    const baseTitle = `${seg.label} ${formatTooltipMs(seg.ms)} ms`;
     if (strategy === "pretext" && seg.id === "prepare") {
       return {
         id: seg.id,
         label: seg.label,
         value: seg.ms,
         color: PREPARE_COLOR,
+        title: `pretext ${baseTitle} (component median)${totalNote}`,
       };
     }
     if (strategy === "pretext" && seg.id === "layout") {
@@ -55,6 +71,7 @@ function segmentsForBar(strategy: Exp02Strategy, bar: ScenarioBar) {
         label: seg.label,
         value: seg.ms,
         color: LAYOUT_COLOR,
+        title: `pretext ${baseTitle} (component median)${totalNote}`,
       };
     }
     return {
@@ -62,6 +79,7 @@ function segmentsForBar(strategy: Exp02Strategy, bar: ScenarioBar) {
       label: seg.label,
       value: seg.ms,
       color: STRATEGY_COLOR[strategy],
+      title: `${strategy} ${baseTitle}`,
     };
   });
 }
@@ -89,9 +107,12 @@ function groupsForBrowser(
 
 const okTotals = breakdown.flatMap((panel) =>
   panel.strategies.flatMap((s) =>
-    [s.firstRender.totalMs, s.reLayout.totalMs].filter(
-      (v): v is number => v !== null && v > 0,
-    ),
+    [
+      s.firstRender.totalMs,
+      s.firstRender.componentSumMs,
+      s.reLayout.totalMs,
+      s.reLayout.componentSumMs,
+    ].filter((v): v is number => v !== null && v > 0),
   ),
 );
 const yMax = Math.max(...okTotals, 1) * 1.08;
@@ -108,18 +129,20 @@ for (const panel of breakdown) {
   }
 }
 
-const figureNotes = [...new Set([...prepareCaptions, ...gapNotes])];
+const figureNotes = [
+  ...new Set([...prepareCaptions, ...stackDivergenceNotes, ...gapNotes]),
+];
 ---
 
 <figure class="fr-vs-rl">
   <div class="fr-vs-rl__legend" aria-label="Bar legend">
     <div class="fr-vs-rl__legend-item">
       <span class="fr-vs-rl__swatch fr-vs-rl__swatch--prepare"></span>
-      <span>pretext prepare</span>
+      <span>pretext prepare (median)</span>
     </div>
     <div class="fr-vs-rl__legend-item">
       <span class="fr-vs-rl__swatch fr-vs-rl__swatch--layout"></span>
-      <span>pretext layout</span>
+      <span>pretext layout (median)</span>
     </div>
     <div class="fr-vs-rl__legend-item">
       <span class="fr-vs-rl__swatch fr-vs-rl__swatch--pair"></span>
@@ -149,10 +172,11 @@ const figureNotes = [...new Set([...prepareCaptions, ...gapNotes])];
       Campaign {EXP02_CAMPAIGN_ID} at N = {EXP02_REPRESENTATIVE_N}: median of{" "}
       {EXP02_RUNS_PER_BROWSER} accepted runs per browser on a real consumer Mac mini M4.
       Pretext first-render bars split prepare (darker) and layout (lighter); re-layout bars
-      show layout only. Other strategies use a single segment (first-render total, or
-      re-layout layout p50). {EXP02_RELAYOUT_WIDTH_NOTE}. Dataset is warm-cache
-      (AXV-629 pending). N = {EXP02_REPRESENTATIVE_N} is the smallest measured size with ok
-      samples for every strategy and scenario across {EXP02_BROWSERS.join(", ")}.
+      show layout only. {EXP02_PRETEXT_STACK_NOTE}. Other strategies use a single segment
+      (first-render total median, or re-layout layout p50). {EXP02_RELAYOUT_WIDTH_NOTE}.
+      Dataset is warm-cache (AXV-629 pending). N = {EXP02_REPRESENTATIVE_N} is the smallest
+      measured size with ok samples for every strategy and scenario across{" "}
+      {EXP02_BROWSERS.join(", ")}.
     </p>
     {
       figureNotes.length > 0 && (

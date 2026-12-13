@@ -2,10 +2,19 @@ export type ScaleType = "linear" | "log";
 export type LineStyle = "solid" | "dashed" | "dotted" | "dashdot";
 export type MarkerShape = "circle" | "square" | "triangle" | "diamond";
 
+export type MarkerFill = "solid" | "hollow";
+
 export interface SeriesPoint {
   x: number;
   /** Null breaks the line (gap). Never plot a gap as y = 0. */
   y: number | null;
+  /** Optional accessible / tooltip title for this plotted point. */
+  title?: string;
+  /**
+   * Marker fill. Hollow (ring) marks a cell with did-not-converge runs.
+   * Defaults to solid when omitted.
+   */
+  markerFill?: MarkerFill;
 }
 
 export interface Series {
@@ -51,6 +60,8 @@ export interface BarSegmentSpec {
   label: string;
   value: number;
   color: string;
+  /** Optional accessible / tooltip title; defaults to label + value. */
+  title?: string;
 }
 
 /** One vertical bar (optionally stacked) in a category group. */

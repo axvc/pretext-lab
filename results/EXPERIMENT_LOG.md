@@ -5,6 +5,16 @@ Add entries with `pnpm results:log`, not by hand.
 
 <!-- entries: newest first, never edited; a correction is a new entry -->
 
+## 2026-12-13 15:01 MSK - Exp 01 Pretext 1.0.0 addendum on main 0c593b4f (campaign exp01-addendum-20261213)
+- Goal: Re-measure Experiment 01 single-call cells on Pretext 1.0.0 (AXV-747) so the May 2026 0.0.6 numbers stay comparable.
+- Setup: Real consumer Mac mini M4, macOS 27.0.1, Chrome 158.0.8127.109, Firefox 161.0.1, Safari 27.0.1. Headed stock browsers, DevTools closed, idle gate passed. Production build 0c593b4f, Pretext 1.0.0, self-hosted Inter 4.1 resolved, seed 20261213, lengths 10/100/1000/5000, 60s cell budget with --allow-truncation.
+- Runs: 10 (5b02 accepted, fc49 accepted, e491 accepted, ffa1 accepted, 6b66 accepted, 7619 accepted, 4e3a accepted, c010 accepted, 3817 accepted, 8f6f rejected)
+- Result: 9 of 10 runs accepted (3 Chrome, 3 Firefox, 3 Safari). Chrome Pretext layout p50 at 5000 chars is 1.6 us vs May 7.3 us (~4.6x). Canvas 5000 stayed near May (35.6 vs 35.8 us) while DOM 5000 slowed ~20% (278.4 vs 232.75 us).
+- Anomalies: Chrome run 8f6f rejected for canvas-5000 canary drift +13.91% (37.7 to 43.0 us). Replaced by clean repeat 3817 (-3.54% drift). DOM-5000 truncated on all browsers (n about 185-795). Campaign verdict marks Exp 01 microsecond cells below-resolution against the 20 ms timer-floor rule; Chrome inter-run CV checked directly (Canvas 5000 0.46%, DOM 5000 0.66%, Pretext 5000 5.66%, max 12.86% on Pretext 1000).
+- Decision: Accept 9 runs. Keep 8f6f as rejected evidence. Draft dated addendum on the Exp 01 page; do not rewrite May 2026 body.
+- Next: Publish addendum only with explicit consent. Separate issue owns the below-resolution threshold for Exp 01 cells.
+
+
 ## 2026-12-13 09:36 MSK - AXV-629 warm cache mini-study N=1000 on main c38ff7f (campaign exp02-cache-warm-20261213)
 - Goal: Measure warm-cache bulk cells at N=1000 for all four strategies and both scenarios across Safari, Chrome, and Firefox (AXV-629).
 - Setup: Real consumer Mac mini M4, macOS 27.0.1, Safari 27.0.1, Chrome 158.0.8127.109, Firefox 161.0.1. Headed stock browsers. Production build of main c38ff7f, seed 20261213, cacheState=warm, n=1000, first-render and re-layout. Idle gate passed for all runs. Chrome auto-updated from .108 (cold campaign) to .109 between campaigns.

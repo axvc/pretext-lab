@@ -74,3 +74,98 @@ December 2026: this page previously gave the warmup as 100 calls, described
 measures text inside the timed call, and described the percentiles as taken
 over single calls. The text above now matches the code. No published number
 was changed.
+
+## Addendum: Pretext 1.0.0 (December 2026)
+
+Experiment 01 was first published against Pretext `0.0.6` (May 2026). This
+addendum re-measures the same single-call cells on Pretext `1.0.0` so the
+series stays comparable. The May numbers above are unchanged.
+
+### December 2026 campaign
+
+Nine accepted runs on a real consumer Mac mini M4 (campaign
+`exp01-addendum-20261213`, production build `0c593b4f`, seed `20261213`,
+lengths 10 / 100 / 1000 / 5000, headed stock browsers, DevTools closed, idle
+gate passed, self-hosted Inter 4.1 resolved): three Chrome 158.0.8127.109, three
+Firefox 161.0.1, three Safari 27.0.1. Reported values below are the median of
+the three per-browser run medians. All times for `layout()` are in microseconds
+(µs). `setupMs` is the one-shot `prepare()` cost in milliseconds.
+
+### Pretext `layout()` at 1000 and 5000 characters
+
+Chrome has usable sub-microsecond resolution here. May Chrome and Safari figures
+are production warm from `notes/calibration.md` (Condition 5 / Condition 6,
+Pretext `0.0.6`). May Firefox figures are the Stage 1 Firefox warm baseline
+(Condition 3, development build); December Firefox is production.
+
+| Browser | Length | May p50 | Dec p50 | May p95 | Dec p95 |
+|---------|--------|---------|---------|---------|---------|
+| Chrome | 1000 | 1.5 | 0.4 | 1.6 | 0.5 |
+| Chrome | 5000 | 7.3 | 1.6 | 7.5 | 1.8 |
+| Firefox | 1000 | 2 | 0 | 3 | 1 |
+| Firefox | 5000 | 11 | 2 | 12 | 2 |
+| Safari | 1000 | 2 | 0 | 2 | 1 |
+| Safari | 5000 | 9 | 2 | 10 | 2 |
+
+On Chrome, Pretext `layout()` p50 at 5000 characters moved from 7.3 µs to
+1.6 µs (about 4.6×). At 1000 characters it moved from 1.5 µs to 0.4 µs
+(about 3.8×). Firefox and Safari show the same direction at 5000 characters
+(11 → 2 µs and 9 → 2 µs), but their 1 ms timer step makes the shorter cells
+read as 0 µs, so those shorter cells are not used for the speedup claim.
+
+### Pretext `setupMs` (`prepare()`, first call)
+
+| Browser | 10ch | 100ch | 1000ch | 5000ch |
+|---------|------|-------|--------|--------|
+| Chrome | 0.2 | 0.2 | 0.2 | 0.7 |
+| Firefox | 2 | 0 | 1 | 4 |
+| Safari | 1 | 0 | 0 | 1 |
+
+May Chrome production recorded a first-call cold start of about 7.9 ms at
+10 characters. That spike is not present in these December runs: Chrome
+`setupMs` stays under 1 ms across all four lengths (median 0.2 / 0.2 / 0.2 /
+0.7 ms). Firefox and Safari `setupMs` remain coarse because of the 1 ms timer.
+
+### Controls: DOM and Canvas at 5000 characters
+
+| Browser | Strategy | May p50 (µs) | Dec p50 (µs) | Dec n |
+|---------|----------|--------------|--------------|-------|
+| Chrome | DOM | 232.75 | 278.4 | 215, 216, 219 |
+| Chrome | Canvas | 35.8 | 35.6 | 1000, 1000, 1000 |
+| Firefox | DOM | 339 | 325 | 186, 185, 185 |
+| Firefox | Canvas | 27 | 24 | 1000, 1000, 1000 |
+| Safari | DOM | 87 | 75 | 791, 793, 795 |
+| Safari | Canvas | 29 | 27 | 1000, 1000, 1000 |
+
+DOM and Canvas are controls for environment drift. On Chrome, Canvas 5000
+stayed nearly flat (35.6 vs 35.8 µs) while DOM 5000 slowed about 20%
+(278.4 vs 232.75 µs). That pattern supports reading the Chrome Pretext
+`layout()` speedup at 5000 characters as coming primarily from Pretext 1.0.0
+rather than from a faster browser. Pretext and Canvas collected the full
+n=1000 samples on every accepted run; DOM 5000 was truncated under the 60 s
+cell budget (p50 only).
+
+### Caveats
+
+- The environment changed since May 2026: macOS 27.0.1 vs 26.3, Chrome 158 vs
+  148, Firefox 161 production vs 150 development, Safari 27.0.1, and
+  self-hosted Inter 4.1 with a font-features reset. Cross-version comparisons
+  are therefore approximate.
+- Firefox and Safari expose 1 ms timer precision, so sub-microsecond cells at
+  10 / 100 / 1000 characters read as 0 µs, and the 5000-character Pretext
+  value of 2 µs is coarse.
+- The cell budget moved from May's 5 s cap to 60 s with `--allow-truncation`.
+  DOM 5000 still truncated (n about 185 to 795) and reports p50 only. Pretext
+  and Canvas collected full n=1000 samples.
+- One Chrome run (`_8f6f`) failed the 10% canary gate (+13.91% drift on
+  `canvas-5000`, 37.7 to 43.0 µs) and stays committed as `rejected`. A clean
+  replacement repeat (`_3817`, -3.54% drift) completed the three accepted
+  Chrome runs.
+- `campaignVerdict` currently marks Exp 01 per-call microsecond cells as
+  `below-resolution` against the 20 ms timer-floor rule, so inter-run CV for
+  Chrome was checked directly across the three accepted runs: Canvas 5000
+  0.46%, DOM 5000 0.66%, Pretext 5000 5.66%, maximum 12.86% on quantized
+  Pretext 1000.
+
+Raw records live under `results/runs/01-single-measurement/` for campaign
+`exp01-addendum-20261213`.

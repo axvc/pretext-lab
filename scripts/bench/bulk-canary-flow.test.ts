@@ -17,6 +17,17 @@ describe("bulkCanaryBookendPhases", () => {
       "canary-end",
     ]);
   });
+
+  it("emits relaunch-before-end when relaunchBeforeEnd is requested", () => {
+    expect(bulkCanaryBookendPhases({ relaunchBeforeEnd: true })).toEqual([
+      "fresh-before-start",
+      "canary-start",
+      "fresh-before-main",
+      "main",
+      "relaunch-before-end",
+      "canary-end",
+    ]);
+  });
 });
 
 describe("openFreshBenchPage", () => {
@@ -69,6 +80,34 @@ describe("runBulkCanaryBookends", () => {
       },
     });
     expect(calls).toEqual(["fresh", "start", "fresh", "main", "fresh", "end"]);
+    expect(start).toEqual({ p50: 100 });
+    expect(page).toEqual({ cells: 16 });
+    expect(end).toEqual({ p50: 101 });
+  });
+
+  it("calls relaunchBeforeEnd instead of openFresh before the end canary", async () => {
+    const calls: string[] = [];
+    const { start, page, end } = await runBulkCanaryBookends({
+      openFresh: async () => {
+        calls.push("fresh");
+      },
+      relaunchBeforeEnd: async () => {
+        calls.push("relaunch");
+      },
+      runStartCanary: async () => {
+        calls.push("start");
+        return { p50: 100 };
+      },
+      runMain: async () => {
+        calls.push("main");
+        return { cells: 16 };
+      },
+      runEndCanary: async () => {
+        calls.push("end");
+        return { p50: 101 };
+      },
+    });
+    expect(calls).toEqual(["fresh", "start", "fresh", "main", "relaunch", "end"]);
     expect(start).toEqual({ p50: 100 });
     expect(page).toEqual({ cells: 16 });
     expect(end).toEqual({ p50: 101 });

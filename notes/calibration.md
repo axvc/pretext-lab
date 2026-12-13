@@ -833,4 +833,25 @@ On a real consumer Mac mini M4 (Safari 27.0.1), a full-grid bulk run could hang 
 
 Cause: the start canary and budget estimate shared one page, and `waitForIdle` called `requestIdleCallback` with no timeout. After a heavy start canary, Safari could await idle time that never arrived.
 
-Fix kept in-tree: give `requestIdleCallback` a timeout plus a hard `setTimeout` fallback; open a fresh `/bench/bulk` page before main after the start canary; fail stuck estimate/runBulk steps with a labeled page-step timeout. Drift limit stays 10%. Safari end-of-run canary drift investigation remains open on AXV-767. Committed matrix `exp02-matrix-20261210` stays valid.
+Fix kept in-tree: give `requestIdleCallback` a timeout plus a hard `setTimeout` fallback; open a fresh `/bench/bulk` page before main after the start canary; fail stuck estimate/runBulk steps with a labeled page-step timeout. Drift limit stays 10%. Committed matrix `exp02-matrix-20261210` stays valid.
+
+---
+
+## Stage note - Exp 02 Safari warm end-canary drift AXV-767 (2026-12-13)
+
+Exploratory bisect on a real consumer Mac mini M4 (Safari 27.0.1, N=1000, seed 20261213, main `3a13682`):
+
+| Condition | Drift | Notes |
+|-----------|-------|-------|
+| Warm baseline (`preWarmBulkStrategy` on) | +25.80% | Flat shift; min end 1219 > max start 1071 |
+| Warm without `preWarmBulkStrategy` (R=2) | +2.73%, +0.63% | Drift gone; pretext prepareMs half-warm (33-35 ms vs 18-20 ms) |
+| Cold baseline | +1.96% | |
+| DOM-only pre-warm (R=2) | +1.59%, +0.24% | Innocent |
+| Canvas+Pretext pre-warm (R=2) | +17.79%, +19.90% | |
+| Pretext-only pre-warm (R=1) | +1.29% | Innocent; prepareMs 19-20 ms |
+| Canvas-only pre-warm (R=1) | +23.17% | Flat shift; min end 1198 > max start 1121 |
+| Probe I: full warm pre-warm + fresh Safari WebDriver session before end canary (R=1) | +1.50% | Cells fully warm (canvas 4/9 ms, pretext 19/21 ms); relaunch ~3.1 s |
+
+Cause: after Canvas pre-warm, Safari WebContent stays in a state that slows the end canary even on a fresh page. Fresh-page bookends alone do not clear it.
+
+Harness fix: for Safari bulk only, close and relaunch a fresh WebDriver session immediately before the end canary (navigate, wait for `__bench`, re-probe Inter). Record `endCanary=fresh-session` in `notes`. `preWarmBulkStrategy` and the 10% drift gate are unchanged. Chrome and Firefox behavior is unchanged. Mac mini smoke on the PR branch is required before marking ready.

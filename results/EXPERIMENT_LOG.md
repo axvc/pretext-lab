@@ -5,6 +5,26 @@ Add entries with `pnpm results:log`, not by hand.
 
 <!-- entries: newest first, never edited; a correction is a new entry -->
 
+## 2026-12-13 09:36 MSK - AXV-629 warm cache mini-study N=1000 on main c38ff7f (campaign exp02-cache-warm-20261213)
+- Goal: Measure warm-cache bulk cells at N=1000 for all four strategies and both scenarios across Safari, Chrome, and Firefox (AXV-629).
+- Setup: Real consumer Mac mini M4, macOS 27.0.1, Safari 27.0.1, Chrome 158.0.8127.109, Firefox 161.0.1. Headed stock browsers. Production build of main c38ff7f, seed 20261213, cacheState=warm, n=1000, first-render and re-layout. Idle gate passed for all runs. Chrome auto-updated from .108 (cold campaign) to .109 between campaigns.
+- Runs: 4 (22b9 accepted, 7027 accepted, 0e8d rejected, 439e rejected)
+- Result: 2 of 4 runs accepted (Chrome, Firefox). Both Safari warm attempts rejected for end-of-run canary drift above 10 percent.
+- Anomalies: Safari warm canary drift +19.4 percent (0e8d) and +21.9 percent on retry (439e), both rejected. Linked to AXV-767. Chrome warm canary drift -5.2 percent (accepted). Firefox warm canary drift -1.0 percent (accepted).
+- Decision: Accept Chrome and Firefox warm runs. Keep both Safari warm runs as rejected evidence; do not invent a Safari warm row.
+- Next: Run pnpm results:cache-compare for cold vs warm; Safari warm remains missing until AXV-767 clarifies drift.
+
+
+## 2026-12-13 09:36 MSK - AXV-629 cold cache mini-study N=1000 on main c38ff7f (campaign exp02-cache-cold-20261213)
+- Goal: Measure cold-cache bulk cells at N=1000 for all four strategies and both scenarios across Safari, Chrome, and Firefox (AXV-629).
+- Setup: Real consumer Mac mini M4, macOS 27.0.1, Safari 27.0.1, Chrome 158.0.8127.108, Firefox 161.0.1. Headed stock browsers. Production build of main c38ff7f, seed 20261213, cacheState=cold, n=1000, first-render and re-layout, strategies dom-batched/dom-thrashed/canvas/pretext. Idle gate passed for all runs.
+- Runs: 3 (c1db accepted, 0a4d accepted, f448 accepted)
+- Result: 3 of 3 runs accepted. Canary drift: Safari -0.3 percent, Chrome +0.5 percent, Firefox -0.3 percent (limit 10).
+- Anomalies: None. Cold Safari canary stayed within the 10 percent gate.
+- Decision: Accept all 3 cold runs.
+- Next: Pair with exp02-cache-warm-20261213 via pnpm results:cache-compare.
+
+
 ## 2026-12-10 07:36 MSK - Exp 02 bulk matrix on main 7882826 (campaign exp02-matrix-20261210)
 - Goal: Full bulk matrix (3 browsers, 3 repeats) with the canary timer resolution floor from AXV-765.
 - Setup: Mac mini M4, macOS 27.0.1, Safari 27.0.1, Chrome 158, Firefox 161. Production build of main 7882826, seed 526, warm cache, n 10 to 10000, first-render and re-layout. Idle gate passed for all runs.

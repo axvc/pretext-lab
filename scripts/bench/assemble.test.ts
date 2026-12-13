@@ -80,8 +80,8 @@ describe("buildRunRecord", () => {
         status: "passed",
         failures: [],
         otherCpuMachinePct: 1.2,
-        otherCpuProcesses: [{ name: "WindowServer", cpu: 12 }],
       });
+      expect(parsed.value.host.idleGate).not.toHaveProperty("otherCpuProcesses");
       expect(parsed.value.host.font).toMatchObject({
         resolved: true,
         source: "self-hosted",
@@ -130,7 +130,7 @@ describe("buildRunRecord", () => {
     ).toThrow(/idle gate/i);
   });
 
-  it("keeps idle gate failure evidence on kind=smoke records", () => {
+  it("keeps idle gate failure evidence on kind=smoke records without process lists", () => {
     const record = buildRunRecord({
       page: pageRecord(),
       host: {
@@ -176,12 +176,8 @@ describe("buildRunRecord", () => {
         status: "failed",
         failures: ["other CPU 32.0% of machine >= 20%"],
         otherCpuMachinePct: 32,
-        otherCpuProcesses: [
-          { name: "ReportCrashService", cpu: 58.3 },
-          { name: "WindowServer", cpu: 38.6 },
-          { name: "BusyOther", cpu: 120 },
-        ],
       });
+      expect(parsed.value.host.idleGate).not.toHaveProperty("otherCpuProcesses");
     }
   });
 });

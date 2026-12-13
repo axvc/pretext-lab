@@ -3,9 +3,9 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
 import { runRecord } from "../../src/lib/results/testing";
-import { checkAll } from "./check";
+import { checkAll, hasOtherCpuProcesses } from "./check";
 import { listRunFiles, readIndex, writeJson } from "./io";
-import { addRun } from "./store-ops";
+import { addRun, stripOtherCpuProcesses } from "./store-ops";
 
 function sandbox() {
   const root = mkdtempSync(path.join(tmpdir(), "results-"));
@@ -54,6 +54,46 @@ describe("addRun", () => {
     writeJson(again, first.record);
     expect(() => addRun(again, { root })).toThrow(/already exists/);
   });
+
+  it("strips host.idleGate.otherCpuProcesses from older local candidates", () => {
+    const root = sandbox();
+    const record = runRecord();
+    (record.host.idleGate as Record<string, unknown>).otherCpuProcesses = [
+      { name: "SecretApp", cpu: 1.5 },
+      { name: "WindowServer", cpu: 12 },
+    ];
+    const file = path.join(root, "results", "local", `${record.runId}.json`);
+    writeJson(file, record);
+    expect(hasOtherCpuProcesses(JSON.parse(readFileSync(file, "utf8")))).toBe(true);
+    const { target } = addRun(file, { root });
+    const committed = JSON.parse(readFileSync(target, "utf8"));
+    expect(hasOtherCpuProcesses(committed)).toBe(false);
+    expect(committed.host.idleGate).not.toHaveProperty("otherCpuProcesses");
+    expect(checkAll(root)).toEqual([]);
+  });
+});
+
+describe("stripOtherCpuProcesses", () => {
+  it("removes only the process inventory key", () => {
+    const raw = {
+      host: {
+        idleGate: {
+          status: "passed",
+          rules: ["x"],
+          failures: [],
+          otherCpuMachinePct: 1.2,
+          otherCpuProcesses: [{ name: "App", cpu: 3 }],
+        },
+      },
+    };
+    const stripped = stripOtherCpuProcesses(raw) as typeof raw;
+    expect(stripped.host.idleGate).toEqual({
+      status: "passed",
+      rules: ["x"],
+      failures: [],
+      otherCpuMachinePct: 1.2,
+    });
+  });
 });
 
 describe("checkAll", () => {
@@ -73,5 +113,15 @@ describe("checkAll", () => {
     delete broken.page;
     writeJson(target, broken);
     expect(checkAll(root).join("\n")).toContain("page");
+  });
+
+  it("rejects committed runs that still contain otherCpuProcesses", () => {
+    const root = sandbox();
+    const { file } = candidate(root);
+    const { target } = addRun(file, { root });
+    const polluted = JSON.parse(readFileSync(target, "utf8"));
+    polluted.host.idleGate.otherCpuProcesses = [{ name: "LeakyApp", cpu: 9 }];
+    writeJson(target, polluted);
+    expect(checkAll(root).join("\n")).toContain("otherCpuProcesses must not appear");
   });
 });

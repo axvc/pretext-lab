@@ -191,12 +191,20 @@ describe("RunRecord schema", () => {
       rules: ["otherCpuMachinePct<20"],
       failures: ["other CPU 32.0% of machine >= 20%"],
       otherCpuMachinePct: 32,
-      otherCpuProcesses: [
-        { name: "ReportCrashService", cpu: 58.3 },
-        { name: "WindowServer", cpu: 38.6 },
-      ],
     };
     expect(parseRunRecord(record).ok).toBe(true);
+  });
+
+  it("rejects host.idleGate.otherCpuProcesses in run JSON", () => {
+    const record = runRecord();
+    (record.host.idleGate as Record<string, unknown>).otherCpuProcesses = [
+      { name: "WindowServer", cpu: 12 },
+    ];
+    const result = parseRunRecord(record);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.some((e) => /otherCpuProcesses/i.test(e))).toBe(true);
+    }
   });
 
   it("allows kind=smoke in a dev build", () => {

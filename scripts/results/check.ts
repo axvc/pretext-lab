@@ -5,7 +5,16 @@ import { pathToFileURL } from "node:url";
 import { evaluateAcceptance } from "../../src/lib/results/accept";
 import { campaignVerdict } from "../../src/lib/results/compare";
 import { runPath } from "../../src/lib/results/store";
-import { DEFAULT_ROOT, listRunFiles, readIndex, readRunFile } from "./io";
+import { DEFAULT_ROOT, listRunFiles, readIndex, readJson, readRunFile } from "./io";
+
+/** True when raw JSON still carries a host process inventory (must never be committed). */
+export function hasOtherCpuProcesses(raw: unknown): boolean {
+  if (!raw || typeof raw !== "object") return false;
+  const host = (raw as Record<string, unknown>).host;
+  if (!host || typeof host !== "object") return false;
+  const idleGate = (host as Record<string, unknown>).idleGate;
+  return Boolean(idleGate && typeof idleGate === "object" && "otherCpuProcesses" in idleGate);
+}
 
 /**
  * pnpm results:check                      structure of everything committed (schema, index, files)
@@ -22,6 +31,11 @@ export function checkAll(root = DEFAULT_ROOT): string[] {
   for (const file of files) {
     const rel = path.relative(root, file).split(path.sep).join("/");
     try {
+      const raw = readJson(file);
+      if (hasOtherCpuProcesses(raw)) {
+        problems.push(`${rel}: host.idleGate.otherCpuProcesses must not appear in committed run JSON`);
+        continue;
+      }
       const record = readRunFile(file);
       if (rel !== runPath(record)) problems.push(`${rel}: expected path ${runPath(record)}`);
       if (record.status === "candidate") problems.push(`${rel}: committed runs must be accepted or rejected`);

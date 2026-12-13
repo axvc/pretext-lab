@@ -71,21 +71,30 @@ export function chooseStoredIdleGate(postLaunchSamples: GateResult[]): StoredIdl
   };
 }
 
-/** Serializable evidence for logs and rejected kind=benchmark slots. */
+/**
+ * Serializable idle-gate evidence for run JSON / local evidence files.
+ * Omits `otherCpuProcesses`: process inventories stay in-memory on `GateResult`
+ * for console diagnosis only and must never land in public run records.
+ */
 export function idleGateEvidence(gate: GateResult): {
   status: GateResult["status"];
   rules: string[];
   failures: string[];
   otherCpuMachinePct: number | null;
-  otherCpuProcesses: OtherCpuProcess[];
 } {
   return {
     status: gate.status,
     rules: gate.rules,
     failures: gate.failures,
     otherCpuMachinePct: gate.otherCpuMachinePct,
-    otherCpuProcesses: gate.otherCpuProcesses,
   };
+}
+
+/** Compact console line of other-CPU processes (local diagnosis only). */
+export function formatOtherCpuProcesses(gate: Pick<GateResult, "otherCpuProcesses">, limit = 8): string {
+  const top = [...gate.otherCpuProcesses].sort((a, b) => b.cpu - a.cpu).slice(0, limit);
+  if (top.length === 0) return "(none)";
+  return top.map((p) => `${p.name}=${p.cpu.toFixed(1)}%`).join(", ");
 }
 
 function isExcluded(name: string, excluded: Set<string>): boolean {

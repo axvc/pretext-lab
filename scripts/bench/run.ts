@@ -44,6 +44,7 @@ import { collectHostEnv, type HostSnapshot } from "./host-env";
 import {
   chooseStoredIdleGate,
   evaluateIdleGate,
+  formatOtherCpuProcesses,
   idleGateEvidence,
   isOnlyOtherCpuFailure,
   type GateResult,
@@ -786,6 +787,7 @@ Cache mode (bulk only):
           break;
         }
         console.warn(`idle gate failed (${gate.failures.join("; ")}); waiting 15s...`);
+        console.warn(`  other CPU processes: ${formatOtherCpuProcesses(gate)}`);
         await sleep(15_000);
       }
       if (!gateOk && (kind === "benchmark" || kind === "calibration")) {
@@ -1148,6 +1150,7 @@ Cache mode (bulk only):
                 idleGate: idleGateEvidence(beforeGate),
               });
               console.error(`idle gate evidence: ${evidencePath}`);
+              console.error(`  other CPU processes: ${formatOtherCpuProcesses(beforeGate)}`);
             }
 
             const record = buildRunRecord({

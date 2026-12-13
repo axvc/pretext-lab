@@ -190,18 +190,21 @@ export const HostSchema = z.looseObject({
     driverVersion: z.string().optional(),
   }),
   devtools: z.enum(["closed", "open", "unknown"]),
-  idleGate: z.object({
-    status: z.enum(["passed", "failed", "unknown"]),
-    rules: z.array(z.string()),
-    /** Present when the runner recorded why the gate failed (AXV-762). */
-    failures: z.array(z.string()).optional(),
-    /** Other CPU as a percent of the whole machine for that decision. */
-    otherCpuMachinePct: z.number().nullable().optional(),
-    /** Processes counted toward other CPU for that decision. */
-    otherCpuProcesses: z
-      .array(z.object({ name: z.string().min(1), cpu: z.number() }))
-      .optional(),
-  }),
+  /**
+   * Idle-gate decision for the stored sample. Strict: never serialize host process
+   * inventories (`otherCpuProcesses`). Those stay in-memory for local console
+   * diagnosis only and must not appear in public run JSON.
+   */
+  idleGate: z
+    .object({
+      status: z.enum(["passed", "failed", "unknown"]),
+      rules: z.array(z.string()),
+      /** Present when the runner recorded why the gate failed (AXV-762). */
+      failures: z.array(z.string()).optional(),
+      /** Other CPU as a percent of the whole machine for that decision. */
+      otherCpuMachinePct: z.number().nullable().optional(),
+    })
+    .strict(),
   /**
    * Benchmark font facts. Additive fields (`source`, `version`, `sha256`, `widths`)
    * are optional so schemaVersion 1 records without them still parse.

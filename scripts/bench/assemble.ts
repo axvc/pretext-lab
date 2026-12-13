@@ -1,6 +1,6 @@
 import { wrapPageRecord } from "../../src/lib/results/store";
 import type { PageRunRecordInput, RunKind, RunRecord } from "../../src/lib/results/schema";
-import type { GateResult } from "./idle-gate";
+import { idleGateEvidence, type GateResult } from "./idle-gate";
 import type { HostSnapshot } from "./host-env";
 
 export type BuildMarker = {
@@ -81,13 +81,8 @@ export function buildRunRecord(input: AssembleInput): RunRecord {
       ...(browser.driverVersion ? { driverVersion: browser.driverVersion } : {}),
     },
     devtools,
-    idleGate: {
-      status: idleGate.status,
-      rules: idleGate.rules,
-      failures: idleGate.failures,
-      otherCpuMachinePct: idleGate.otherCpuMachinePct,
-      otherCpuProcesses: idleGate.otherCpuProcesses,
-    },
+    // Never copy otherCpuProcesses into the public record (host app inventory).
+    idleGate: idleGateEvidence(idleGate),
     font: {
       requested: font.requested,
       resolved: font.resolved,

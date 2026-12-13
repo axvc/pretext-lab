@@ -220,7 +220,7 @@ describe("evaluateIdleGate", () => {
     expect(r.failures[0]).toContain("hidIdleSec");
   });
 
-  it("idleGateEvidence copies failure fields for rejected slots", () => {
+  it("idleGateEvidence copies failure fields but omits otherCpuProcesses", () => {
     const r = evaluateIdleGate(
       snap({
         top: [
@@ -230,16 +230,17 @@ describe("evaluateIdleGate", () => {
       }),
       bench,
     );
+    expect(r.otherCpuProcesses).toEqual([
+      { name: "WindowServer", cpu: 120 },
+      { name: "Helper", cpu: 90 },
+    ]);
     expect(idleGateEvidence(r)).toEqual({
       status: "failed",
       rules: r.rules,
       failures: r.failures,
       otherCpuMachinePct: 21,
-      otherCpuProcesses: [
-        { name: "WindowServer", cpu: 120 },
-        { name: "Helper", cpu: 90 },
-      ],
     });
+    expect(idleGateEvidence(r)).not.toHaveProperty("otherCpuProcesses");
   });
 });
 

@@ -16,13 +16,18 @@ export type DriftCellLike = {
   key: string;
   strategy: string;
   scenario?: string;
-  input?: { paragraphCount?: number };
+  /**
+   * Matches Zod looseObject page cells: `fixtureId` is required on stored
+   * records; `paragraphCount` is bulk-only and may only appear via the index.
+   */
+  input?: { fixtureId?: string; paragraphCount?: number; [key: string]: unknown };
   nSamples: number;
   truncated?: boolean;
   didNotConverge?: boolean;
   stopReason?: "timed-budget" | "wall-cap";
-  drift: number | null;
-  summary: { p50: number; min: number; max: number; n: number } | null;
+  /** Absent on Exp 01 / older records; bulk cells store (max-min)/p50. */
+  drift?: number | null;
+  summary: { p50: number; min?: number; max?: number; n: number } | null;
   samples?: number[];
 };
 
@@ -110,7 +115,7 @@ export function bulkDriftLogLines(cells: DriftCellLike[]): BulkDriftLogLine[] {
       strategy: cell.strategy,
       nSamples: cell.nSamples,
       p50Ms: cell.summary?.p50 ?? null,
-      drift: cell.drift,
+      drift: cell.drift ?? null,
       didNotConverge: cell.didNotConverge === true,
       stopReason: cell.stopReason ?? "-",
     }))

@@ -1199,11 +1199,7 @@ Cache mode (bulk only):
             }
             // AXV-527: log within-cell drift for every bulk strategy/cell in this run.
             if (mode === "bulk") {
-              console.log(
-                formatBulkDriftLog(
-                  record.page.cells as Parameters<typeof formatBulkDriftLog>[0],
-                ),
-              );
+              console.log(formatBulkDriftLog(record.page.cells));
             }
 
             slot.status = "done";

@@ -53,7 +53,7 @@ for (const run of forDrift) {
     `\n# ${run.runId} (${run.host.browser.name} ${run.host.browser.version}, ` +
       `status=${run.status}, label=${run.page.label ?? "-"})`,
   );
-  console.log(formatBulkDriftLog(run.page.cells as Parameters<typeof formatBulkDriftLog>[0]));
+  console.log(formatBulkDriftLog(run.page.cells));
 }
 
 if (forDrift.length >= 2) {

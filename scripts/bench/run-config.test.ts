@@ -15,6 +15,7 @@ import {
   parseBulkScenarios,
   parseBulkStrategies,
   parseNumberList,
+  resolveBulkCacheStateFlag,
   singlePlanKeys,
   slotDeadlineMs,
 } from "./run-config";
@@ -154,10 +155,22 @@ describe("parsers", () => {
   it("parseBrowsers / parseNumberList / bulk enums", () => {
     expect(parseBrowsers("safari,chrome")).toEqual(["safari", "chrome"]);
     expect(parseNumberList("10,100", [1])).toEqual([10, 100]);
+    expect(parseNumberList("1000", [10, 100])).toEqual([1000]);
     expect(parseBulkScenarios("re-layout")).toEqual(["re-layout"]);
     expect(parseBulkStrategies("pretext,canvas")).toEqual(["pretext", "canvas"]);
     expect(parseBulkCacheState("warm")).toBe("warm");
     expect(() => parseBulkStrategies("dom")).toThrow(/unknown bulk strategy/);
+  });
+
+  it("resolveBulkCacheStateFlag accepts --cache and --cache-state", () => {
+    expect(resolveBulkCacheStateFlag({})).toBe("cold");
+    expect(resolveBulkCacheStateFlag({ cache: "warm" })).toBe("warm");
+    expect(resolveBulkCacheStateFlag({ cacheState: "cold" })).toBe("cold");
+    expect(resolveBulkCacheStateFlag({ cache: "warm", cacheState: "warm" })).toBe("warm");
+    expect(() => resolveBulkCacheStateFlag({ cache: "cold", cacheState: "warm" })).toThrow(
+      /conflicts/,
+    );
+    expect(() => resolveBulkCacheStateFlag({ cache: "hot" })).toThrow(/expected cold or warm/);
   });
 
   it("argvFlags strips pnpm -- and flagPresent detects options", () => {
@@ -165,6 +178,8 @@ describe("parsers", () => {
     expect(flagPresent(["--mode", "bulk", "--iterations", "20"], "iterations")).toBe(true);
     expect(flagPresent(["--mode", "bulk"], "iterations")).toBe(false);
     expect(flagPresent(["--max-duration-ms=5000"], "max-duration-ms")).toBe(true);
+    expect(flagPresent(["--cache", "cold"], "cache")).toBe(true);
+    expect(flagPresent(["--n", "1000"], "n")).toBe(true);
   });
 });
 

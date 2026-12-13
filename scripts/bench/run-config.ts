@@ -109,7 +109,26 @@ export function parseBulkCacheState(raw: string | undefined): BulkCacheState {
   if ((BULK_CACHE_STATES as readonly string[]).includes(raw)) {
     return raw as BulkCacheState;
   }
-  throw new Error(`unknown --cache-state ${raw}; expected cold or warm`);
+  throw new Error(`unknown cache mode ${raw}; expected cold or warm`);
+}
+
+/**
+ * Resolve `--cache` / `--cache-state` (AXV-629). Prefer `--cache` when both are
+ * set and agree; throw when they disagree. Omit both → cold (existing default).
+ */
+export function resolveBulkCacheStateFlag(input: {
+  cache?: string;
+  cacheState?: string;
+}): BulkCacheState {
+  const fromCache = input.cache !== undefined && input.cache !== "" ? input.cache : undefined;
+  const fromState =
+    input.cacheState !== undefined && input.cacheState !== "" ? input.cacheState : undefined;
+  if (fromCache !== undefined && fromState !== undefined && fromCache !== fromState) {
+    throw new Error(
+      `--cache ${fromCache} conflicts with --cache-state ${fromState}; pass only one`,
+    );
+  }
+  return parseBulkCacheState(fromCache ?? fromState);
 }
 
 /** pnpm passes a literal `--` before script flags; strip it so parseArgs sees options. */

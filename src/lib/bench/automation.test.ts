@@ -187,4 +187,14 @@ describe("parseBulkAutoParams", () => {
     });
     expect(parseBulkAutoParams("?auto=1&mode=bulk&cacheState=bogus")).toEqual({});
   });
+
+  it("parses cache= as an alias for cacheState (AXV-629)", () => {
+    expect(parseBulkAutoParams("?auto=1&mode=bulk&n=1000&cache=cold")).toEqual({
+      paragraphCounts: [1000],
+      cacheState: "cold",
+    });
+    expect(parseBulkAutoParams("?auto=1&mode=bulk&cache=warm")).toEqual({
+      cacheState: "warm",
+    });
+  });
 });

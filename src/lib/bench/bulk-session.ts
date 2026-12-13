@@ -71,15 +71,22 @@ export function bulkFixtureId(
 }
 
 /**
- * Apply cacheState before prepareForTexts for a cell.
- * cold + pretext: clearCache() so prepare starts empty.
- * cold + canvas: prepareForTexts already builds a fresh Map (no module cache).
- * warm: leave caches as they are.
+ * Apply cacheState before prepareForTexts for a cell (AXV-629).
  *
- * Called before each cell's prepare. When a per-cell preflight hands off its
- * prepared measurer, the timed pass skips prepare and does not clear again.
- * Without a handoff, a cold timed prepare clears so a prior estimate cannot
- * warm pretext before timed samples.
+ * Invariant (cold):
+ * - pretext: call clearCache() so segmentMetricCaches is empty when prepare
+ *   starts. prepareMs then measures true cold prepare. Do not clear between
+ *   timed layout samples: prepared handles keep their widths, and clearing
+ *   mid-cell would not re-cold the timed layout path in a meaningful way.
+ * - canvas: no-op here; prepareForTexts always allocates a fresh Map.
+ * - DOM: no-op here; fresh-page cold start is the Mac runner's job.
+ *
+ * Invariant (warm): leave caches alone (matrix behavior).
+ *
+ * Called before each cell's prepare (including budget preflight). When a
+ * per-cell preflight hands off its prepared measurer, the timed pass skips
+ * prepare and does not clear again. Without a handoff, a cold timed prepare
+ * clears so a prior estimate cannot warm pretext before a fresh timed prepare.
  */
 export function applyBulkCacheState(
   strategyName: BulkStrategyName,
@@ -190,9 +197,9 @@ export type BulkSessionConfig = {
    */
   identical?: boolean;
   /**
-   * cold (default): clearCache before pretext prepare; canvas starts a fresh Map.
-   * warm: leave caches as they are. Applied before each cell's prepare. When
-   * preflight hands off prepared state, the timed pass does not clear again.
+   * cold (default) or warm (AXV-629). See BulkCacheState / applyBulkCacheState.
+   * Applied before each cell's prepare. When preflight hands off prepared
+   * state, the timed pass does not clear again.
    */
   cacheState?: BulkCacheState;
   allowTruncation?: boolean;

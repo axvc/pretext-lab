@@ -54,7 +54,28 @@ export type BulkStrategy = {
   ) => Promise<BulkPreparedMeasurer>;
 };
 
-/** Cache mode for canvas / pretext bulk cells. Default cold. */
+/**
+ * Cache mode for Exp 02 bulk cells (AXV-629). Default cold.
+ *
+ * Recorded on page config and each cell as `cacheState`. CLI / query may also
+ * say `cache` / `--cache`; both resolve to this value.
+ *
+ * Cold vs warm invariants (session-owned; strategies do not take a cache opt):
+ *
+ * - **cold / pretext:** `clearCache()` runs immediately before that cell's
+ *   `prepareForTexts`, so `segmentMetricCaches` starts empty. `prepareMs` is
+ *   the cold-prepare cost. Timed layout samples reuse those prepared handles
+ *   (handles keep widths after a later `clearCache`). Estimate/warmup after
+ *   prepare must not call `clearCache` again in a way that forces a second
+ *   cold prepare for the timed path when prepared state is handed off.
+ * - **cold / canvas:** every `prepareForTexts` builds a fresh
+ *   `Map<string, number>` (no module-level width cache).
+ * - **cold / DOM:** Mac runner opens a fresh page before main bulk work so
+ *   layout/style/font caches for the page start cold; in-page session does
+ *   not reload between cells.
+ * - **warm:** leave Pretext global caches, canvas Maps from prior work, and
+ *   the browser tab as they are (matches `exp02-matrix-20261210`).
+ */
 export type BulkCacheState = "cold" | "warm";
 
 export const BULK_CACHE_STATES: readonly BulkCacheState[] = ["cold", "warm"] as const;

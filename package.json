@@ -24,6 +24,7 @@
     "results:add": "tsx scripts/results/add.ts",
     "results:log": "tsx scripts/results/log.ts",
     "results:compare": "tsx scripts/results/compare.ts",
+    "results:cache-compare": "tsx scripts/results/cache-compare.ts",
     "bench:build": "tsx scripts/bench/build.ts",
     "bench:preview": "BENCH_BUILD=1 astro preview --host 127.0.0.1 --port 4321 --strictPort",
     "bench:drivers": "tsx scripts/bench/drivers.ts",

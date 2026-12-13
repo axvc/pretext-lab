@@ -155,11 +155,34 @@ Four series: `dom-batched`, `dom-thrashed`, `canvas`, `pretext`.
 - **first-render.** `prepareForTexts` runs once per cell, outside the timed loop, and is recorded in `prepareMs`. Each timed sample is `measureAll(600)` on that prepared state. The AXV-526 phrase "prepare and measure" maps to `prepareMs` plus the timed measure. Amortized cost per paragraph is computed later as `(prepareMs + p50) / N`.
 - **re-layout.** State is established at 600px once (untimed `measureAll(600)`). Each timed sample is only `measureAll(480)`. Restoring width to 600 happens outside the sample timer via `afterSample`, so the 480→600 reset is not charged to the sample.
 
-### Cache lifetime and `cacheState`
+### Cache lifetime and `cacheState` (AXV-629)
 
-- **canvas:** the word-width `Map` lives for the whole cell and starts empty on every `prepareForTexts` (no module-level cache). Distinct vs identical fixtures change how much the shared map hits across paragraphs.
-- **pretext:** the library keeps a global metric cache. `cacheState: "cold"` calls `clearCache()` immediately before `prepareForTexts` for the pretext series. `warm` leaves the cache as it is.
-- Applied **per cell**, before that cell's prepare, including the per-cell budget preflight estimate. When preflight hands off prepared state to the timed pass, cold is not cleared again (the timed pass reuses that prepare). Without a handoff, a cold timed prepare clears so a prior estimate cannot warm pretext before timed samples.
+Recorded on page `config.cacheState` and each cell. Optional in the Zod schema so older committed runs without the field still parse.
+
+- **canvas:** the word-width `Map` lives for the whole cell and starts empty on every `prepareForTexts` (no module-level cache). Distinct vs identical fixtures change how much the shared map hits across paragraphs. Cold canvas is inherent on each prepare.
+- **pretext:** the library keeps a global metric cache (`segmentMetricCaches`). `cacheState: "cold"` calls `clearCache()` immediately before `prepareForTexts` for the pretext series so `prepareMs` measures true cold prepare. Timed layout samples reuse those prepared handles (handles keep widths after a later `clearCache`). Do **not** clear between timed samples. `warm` leaves the cache as it is (main matrix behavior).
+- **DOM:** cold means a fresh page/tab before the measurement. The Mac runner already opens a fresh `/bench/bulk` page before main work (canary bookends). Warm means a warmed tab (matching the matrix).
+- Applied **per cell**, before that cell's prepare, including the per-cell budget preflight estimate. When preflight hands off prepared state to the timed pass, cold is not cleared again (the timed pass reuses that prepare). Without a handoff, a cold timed prepare clears so a prior estimate cannot warm pretext before a fresh timed prepare.
+
+#### Cold vs warm mini-study at N=1000
+
+Separate from the main N-sweep. Six publishable runs on the Mac mini M4: 3 browsers × `{cold,warm}`, each covering both scenarios and all four strategies at `N=1000` only.
+
+```bash
+pnpm bench:build && pnpm bench:drivers
+pnpm bench:preflight -- --kind benchmark --browsers chrome,firefox,safari
+pnpm bench:run -- --mode bulk --browsers chrome,firefox,safari \
+  --n 1000 --scenarios first-render,re-layout --cache cold \
+  --campaign exp02-cache-cold-YYYYMMDD --kind benchmark --seed <n>
+pnpm bench:run -- --mode bulk --browsers chrome,firefox,safari \
+  --n 1000 --scenarios first-render,re-layout --cache warm \
+  --campaign exp02-cache-warm-YYYYMMDD --kind benchmark --seed <n>
+# after commit:
+pnpm results:cache-compare --cold-campaign exp02-cache-cold-YYYYMMDD \
+  --warm-campaign exp02-cache-warm-YYYYMMDD
+```
+
+Do not fabricate timings on Linux/CI; only the consumer Mac mini M4 may produce these numbers.
 
 ### Sampling
 
@@ -221,7 +244,8 @@ Bulk CLI notes:
 | `--strategies` | all four bulk series | `dom-batched,dom-thrashed,canvas,pretext` |
 | `--warmup` | `5` | |
 | `--iterations` / `--max-duration-ms` | omitted | Omit so `planBulkSampling` decides; passing either overrides |
-| `--identical` / `--cache-state` | `false` / `cold` | Same semantics as the page harness |
+| `--identical` | `false` | Control corpus: N copies of one paragraph |
+| `--cache` / `--cache-state` | `cold` | AXV-629 cold vs warm. `--cache` is the short form; both accept `cold\|warm`. Omit → cold (existing default). Main matrix used `warm`. |
 | `--allow-truncation` | off for benchmark | Required only when you want to proceed with unverified / short budgets |
 | `--sample-cost-ms` | unset | Intentional per-cell overrides only. The runner may estimate up front to log warnings or refuse a hard budget; it does not copy those estimates into `runBulk`, so per-cell preflight, re-layout handoff, and the wall cap stay inside the page session. |
 

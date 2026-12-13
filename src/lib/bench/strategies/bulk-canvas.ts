@@ -8,8 +8,12 @@ import type { BulkStrategy } from "./bulk-types";
  * One CanvasRenderingContext2D and one shared word-width Map for the whole
  * cell. Prepare fills the cache (each distinct word measured once across all
  * N paragraphs). measureAll wraps every paragraph with greedy word wrap using
- * cached widths. Cold means a fresh Map per prepareForTexts (no module-level
- * cache). Teardown drops canvas, map, and paragraph refs.
+ * cached widths.
+ *
+ * Cache lifetime (AXV-629): there is no module-level Map. Every
+ * prepareForTexts allocates a fresh Map, so cold canvas is inherent on each
+ * prepare. Warm across cells is "leave prior page/work alone"; this cell still
+ * starts empty. Teardown drops canvas, map, and paragraph refs.
  */
 export const bulkCanvasStrategy: BulkStrategy = {
   name: "canvas",
@@ -25,8 +29,7 @@ export const bulkCanvasStrategy: BulkStrategy = {
     ctx.font = font;
     const spaceWidth = ctx.measureText(" ").width;
 
-    // Fresh map per prepareForTexts: cold is inherent; warm across cells is
-    // owned by the session leaving prior work alone (this cell still starts empty).
+    // Fresh Map per prepareForTexts (AXV-629 cold canvas).
     const wordWidths = new Map<string, number>();
     const paragraphs: string[][] = [];
 

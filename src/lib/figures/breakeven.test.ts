@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   findCrossings,
   formatCrossingN,
+  formatSharedNSpan,
   notesForCrossingResult,
   roundCrossingN,
 } from "./breakeven";
@@ -20,7 +21,11 @@ describe("findCrossings", () => {
         { n: 1000, value: 10 },
       ],
     );
-    expect(result).toEqual({ kind: "pretext-lower-everywhere" });
+    expect(result).toEqual({
+      kind: "pretext-lower-everywhere",
+      sharedNs: [10, 100, 1000],
+      excludedNs: [],
+    });
   });
 
   it("reports pretext higher everywhere when no sign change", () => {
@@ -34,7 +39,53 @@ describe("findCrossings", () => {
         { n: 100, value: 20 },
       ],
     );
-    expect(result).toEqual({ kind: "pretext-higher-everywhere" });
+    expect(result).toEqual({
+      kind: "pretext-higher-everywhere",
+      sharedNs: [10, 100],
+      excludedNs: [],
+    });
+  });
+
+  it("records excluded N when a baseline cell is missing from the shared range", () => {
+    const result = findCrossings(
+      [
+        { n: 10, value: 1 },
+        { n: 100, value: 1 },
+        { n: 1000, value: 1 },
+        { n: 5000, value: 1 },
+        { n: 10000, value: 1 },
+      ],
+      [
+        { n: 10, value: 10 },
+        { n: 100, value: 10 },
+        { n: 1000, value: 10 },
+        { n: 5000, value: null },
+        { n: 10000, value: null },
+      ],
+    );
+    expect(result.kind).toBe("pretext-lower-everywhere");
+    if (result.kind !== "pretext-lower-everywhere") return;
+    expect(result.sharedNs).toEqual([10, 100, 1000]);
+    expect(result.excludedNs).toEqual([5000, 10000]);
+  });
+
+  it("excludes non-positive Pretext cells from the shared ok span", () => {
+    const result = findCrossings(
+      [
+        { n: 10, value: null },
+        { n: 100, value: 0.5 },
+        { n: 1000, value: 0.8 },
+      ],
+      [
+        { n: 10, value: 5 },
+        { n: 100, value: 8 },
+        { n: 1000, value: 12 },
+      ],
+    );
+    expect(result.kind).toBe("pretext-lower-everywhere");
+    if (result.kind !== "pretext-lower-everywhere") return;
+    expect(result.sharedNs).toEqual([100, 1000]);
+    expect(result.excludedNs).toEqual([10]);
   });
 
   it("finds one crossing with log-linear N", () => {
@@ -165,6 +216,36 @@ describe("notesForCrossingResult", () => {
       "Firefox: pretext crosses below dom-batched around 290 (log-linear between measured N).",
     );
   });
+
+  it("scopes complete shared ranges to the shared ok N span", () => {
+    const notes = notesForCrossingResult("Safari", "dom-thrashed", {
+      kind: "pretext-lower-everywhere",
+      sharedNs: [10, 100, 1000, 5000, 10000],
+      excludedNs: [],
+    });
+    expect(notes).toEqual([
+      "Safari: pretext is at or below dom-thrashed on every shared ok N (N=10..10000).",
+    ]);
+    expect(notes[0]).not.toMatch(/across the measured N range/);
+  });
+
+  it("notes missing baseline cells outside the shared ok span", () => {
+    const notes = notesForCrossingResult("Chrome", "dom-thrashed", {
+      kind: "pretext-lower-everywhere",
+      sharedNs: [100, 1000],
+      excludedNs: [10, 5000, 10000],
+    });
+    expect(notes).toEqual([
+      "Chrome: pretext is at or below dom-thrashed on every shared ok N (N=100..1000); no shared valid sample at N=10, 5000, 10000.",
+    ]);
+  });
+});
+
+describe("formatSharedNSpan", () => {
+  it("uses inclusive span notation for multiple shared N", () => {
+    expect(formatSharedNSpan([10])).toBe("N=10");
+    expect(formatSharedNSpan([10, 100, 1000])).toBe("N=10..1000");
+  });
 });
 
 describe("equality without a sign change", () => {
@@ -183,6 +264,10 @@ describe("equality without a sign change", () => {
         { n: 5000, value: 29.8 },
       ],
     );
-    expect(result).toEqual({ kind: "pretext-lower-everywhere" });
+    expect(result).toEqual({
+      kind: "pretext-lower-everywhere",
+      sharedNs: [10, 100, 1000, 5000],
+      excludedNs: [],
+    });
   });
 });

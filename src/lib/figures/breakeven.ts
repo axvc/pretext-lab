@@ -15,11 +15,37 @@ export interface Crossing {
   direction: "pretext-below" | "pretext-above";
 }
 
+/**
+ * Shared comparable N values (both series positive) and N values present in
+ * either series but excluded because a cell is missing, null, or non-positive.
+ */
+export interface SharedNCoverage {
+  sharedNs: number[];
+  excludedNs: number[];
+}
+
 export type CrossingResult =
   | { kind: "crossings"; crossings: Crossing[] }
-  | { kind: "pretext-lower-everywhere" }
-  | { kind: "pretext-higher-everywhere" }
+  | ({ kind: "pretext-lower-everywhere" } & SharedNCoverage)
+  | ({ kind: "pretext-higher-everywhere" } & SharedNCoverage)
   | { kind: "undefined"; reason: "gap" };
+
+/** Format shared ok N as `N=10..1000` when spanning multiple values. */
+export function formatSharedNSpan(sharedNs: readonly number[]): string {
+  if (sharedNs.length === 0) return "N=(none)";
+  const sorted = [...sharedNs].sort((a, b) => a - b);
+  const first = sorted[0]!;
+  if (sorted.length === 1) return `N=${first}`;
+  const last = sorted[sorted.length - 1]!;
+  return `N=${first}..${last}`;
+}
+
+function formatExcludedNs(excludedNs: readonly number[]): string {
+  return [...excludedNs]
+    .sort((a, b) => a - b)
+    .map((n) => String(n))
+    .join(", ");
+}
 
 function byN(points: readonly CrossingSeriesPoint[]): Map<number, number | null> {
   const map = new Map<number, number | null>();
@@ -55,8 +81,29 @@ export function formatCrossingN(n: number): string {
 }
 
 /**
+ * Qualify an everywhere claim to the shared ok N span, and note excluded cells.
+ */
+function everywhereCoverageNote(
+  browser: string,
+  baseline: string,
+  relation: "at or below" | "above",
+  coverage: SharedNCoverage,
+): string {
+  const span = formatSharedNSpan(coverage.sharedNs);
+  const head =
+    relation === "at or below"
+      ? `${browser}: pretext is at or below ${baseline} on every shared ok N (${span})`
+      : `${browser}: pretext stays above ${baseline} on every shared ok N (${span})`;
+  if (coverage.excludedNs.length === 0) {
+    return `${head}.`;
+  }
+  return `${head}; no shared valid sample at N=${formatExcludedNs(coverage.excludedNs)}.`;
+}
+
+/**
  * Plain-English notes for a CrossingResult. Chart markers stay limited to
  * pretext-below; pretext-above is caption-only (no fabricated point).
+ * Everywhere claims are scoped to shared valid N, not the full measured grid.
  */
 export function notesForCrossingResult(
   browser: string,
@@ -65,13 +112,11 @@ export function notesForCrossingResult(
 ): string[] {
   if (result.kind === "pretext-lower-everywhere") {
     return [
-      `${browser}: pretext is at or below ${baseline} across the measured N range.`,
+      everywhereCoverageNote(browser, baseline, "at or below", result),
     ];
   }
   if (result.kind === "pretext-higher-everywhere") {
-    return [
-      `${browser}: pretext stays above ${baseline} across the measured N range.`,
-    ];
+    return [everywhereCoverageNote(browser, baseline, "above", result)];
   }
   if (result.kind === "undefined") {
     return [
@@ -118,12 +163,14 @@ export function findCrossings(
 
   type Signed = { n: number; d: number; pretext: number; baseline: number };
   const signed: Signed[] = [];
+  const excludedNs: number[] = [];
   let sawGapPair = false;
 
   for (const n of ns) {
     const p = pretextByN.get(n);
     const b = baselineByN.get(n);
     if (p === undefined || b === undefined || p === null || b === null || p <= 0 || b <= 0) {
+      excludedNs.push(n);
       if (
         (p === null || b === null) &&
         pretextByN.has(n) &&
@@ -140,6 +187,9 @@ export function findCrossings(
       baseline: b,
     });
   }
+
+  const sharedNs = signed.map((s) => s.n);
+  const coverage: SharedNCoverage = { sharedNs, excludedNs };
 
   if (signed.length === 0) {
     return { kind: "undefined", reason: "gap" };
@@ -211,8 +261,8 @@ export function findCrossings(
   const allLower = signed.every((s) => s.d <= 0);
   const allHigher = signed.every((s) => s.d >= 0);
 
-  if (allLower) return { kind: "pretext-lower-everywhere" };
-  if (allHigher) return { kind: "pretext-higher-everywhere" };
+  if (allLower) return { kind: "pretext-lower-everywhere", ...coverage };
+  if (allHigher) return { kind: "pretext-higher-everywhere", ...coverage };
 
   return { kind: "undefined", reason: "gap" };
 }

@@ -173,7 +173,10 @@ const rendered = groups.map((group, gi) => {
                   height={seg.height}
                   fill={seg.color}
                 >
-                  <title>{`${bar.label}: ${seg.label} ${formatTick(seg.value)} ms`}</title>
+                  <title>
+                    {seg.title ??
+                      `${bar.label}: ${seg.label} ${formatTick(seg.value)} ms`}
+                  </title>
                 </rect>
               ))}
             </g>

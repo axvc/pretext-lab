@@ -6,6 +6,7 @@ import { parseRunRecord } from "@/lib/results/schema";
 import { roundCrossingN } from "./breakeven";
 import {
   CROSSOVER_BASELINES,
+  crossoverChartPoint,
   crossoverMetric,
   findCrossoverAgainstBaseline,
   interpolateMetricAtN,
@@ -17,6 +18,7 @@ import {
   pointsFor,
   type Exp02CellLike,
   type Exp02RunLike,
+  type MeasuredPoint,
 } from "./exp02-measured";
 
 const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../../..");
@@ -141,7 +143,10 @@ describe("findCrossoverAgainstBaseline", () => {
       "first-render",
       "dom-batched",
     );
-    expect(result).toEqual({ kind: "pretext-lower-everywhere" });
+    expect(result.kind).toBe("pretext-lower-everywhere");
+    if (result.kind !== "pretext-lower-everywhere") return;
+    expect(result.sharedNs).toEqual([10, 100, 1000]);
+    expect(result.excludedNs).toEqual([]);
   });
 
   it("reports never-lower without extrapolating past the grid", () => {
@@ -171,7 +176,10 @@ describe("findCrossoverAgainstBaseline", () => {
       "first-render",
       "dom-thrashed",
     );
-    expect(result).toEqual({ kind: "pretext-higher-everywhere" });
+    expect(result.kind).toBe("pretext-higher-everywhere");
+    if (result.kind !== "pretext-higher-everywhere") return;
+    expect(result.sharedNs).toEqual([10, 100, 1000]);
+    expect(result.excludedNs).toEqual([]);
   });
 
   it("finds a crossing between measured N values", () => {
@@ -218,6 +226,51 @@ describe("findCrossoverAgainstBaseline", () => {
     expect(result.crossings[0]!.direction).toBe("pretext-below");
     expect(result.crossings[0]!.n).toBeGreaterThan(100);
     expect(result.crossings[0]!.n).toBeLessThan(1000);
+  });
+});
+
+describe("crossoverChartPoint", () => {
+  it("exposes didNotConvergeRuns as hollow marker metadata with a title note", () => {
+    const point: MeasuredPoint = {
+      scenario: "first-render",
+      browser: "Chrome",
+      strategy: "dom-batched",
+      n: 10000,
+      amortizedUs: 48.5,
+      totalMs: 485,
+      prepareMs: 480,
+      layoutP50Ms: 5,
+      didNotConvergeRuns: 3,
+      runsUsed: 3,
+      status: "ok",
+      stopReason: "timed-budget",
+    };
+    const chart = crossoverChartPoint(point);
+    expect(chart.y).toBeCloseTo(485);
+    expect(chart.didNotConvergeRuns).toBe(3);
+    expect(chart.markerFill).toBe("hollow");
+    expect(chart.title).toMatch(/did not converge/);
+    expect(chart.title).toMatch(/3 runs/);
+  });
+
+  it("keeps solid markers when every run converged", () => {
+    const point: MeasuredPoint = {
+      scenario: "first-render",
+      browser: "Chrome",
+      strategy: "pretext",
+      n: 1000,
+      amortizedUs: 31.7,
+      totalMs: 31.7,
+      prepareMs: 31,
+      layoutP50Ms: 0.7,
+      didNotConvergeRuns: 0,
+      runsUsed: 3,
+      status: "ok",
+    };
+    const chart = crossoverChartPoint(point);
+    expect(chart.markerFill).toBe("solid");
+    expect(chart.didNotConvergeRuns).toBe(0);
+    expect(chart.title).not.toMatch(/did not converge/);
   });
 });
 
@@ -341,6 +394,8 @@ describe("CrossoverPoint.astro guard", () => {
     expect(source).toMatch(/loadExp02Measured/);
     expect(source).toMatch(/total time/);
     expect(source).toMatch(/warm-cache/);
+    expect(source).toMatch(/crossoverChartPoint/);
+    expect(source).toMatch(/did not converge/);
     expect(source).not.toMatch(/—/);
     expect(source).not.toMatch(/COST_MODEL/);
     expect(source).not.toMatch(/totalMs:\s*\d/);

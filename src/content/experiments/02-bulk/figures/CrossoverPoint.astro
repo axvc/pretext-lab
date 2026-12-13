@@ -14,6 +14,7 @@ import {
 import {
   CROSSOVER_BASELINES,
   CROSSOVER_SERIES,
+  crossoverChartPoint,
   crossoverMetric,
   findCrossoverAgainstBaseline,
   interpolateMetricAtN,
@@ -94,10 +95,15 @@ function seriesForBrowser(browser: Exp02Browser): Series[] {
       scenario: "first-render",
       browser,
       strategy,
-    }).map((point) => ({
-      x: point.n,
-      y: crossoverMetric(point),
-    }));
+    }).map((point) => {
+      const chart = crossoverChartPoint(point);
+      return {
+        x: chart.x,
+        y: chart.y,
+        title: chart.title,
+        markerFill: chart.markerFill,
+      };
+    });
     return {
       id: `${browser}-${strategy}`,
       label: style.label,
@@ -109,6 +115,8 @@ function seriesForBrowser(browser: Exp02Browser): Series[] {
     };
   });
 }
+
+const hasDidNotConverge = firstRender.some((p) => p.didNotConvergeRuns > 0);
 
 function annotationsForBrowser(browser: Exp02Browser): {
   annotations: Annotation[];
@@ -201,11 +209,16 @@ const legendItems = CROSSOVER_SERIES.map((strategy) => ({
   ...STRATEGY_STYLE[strategy],
 }));
 
+const didNotConvergeNote = hasDidNotConverge
+  ? "Hollow markers: at least one contributing run hit the timed budget or wall cap before the CV gate converged."
+  : null;
+
 const figureNotes = [
   ...new Set([
     ...gapNotes,
     ...panels.flatMap((panel) => panel.notes),
     ...reLayoutNotes,
+    ...(didNotConvergeNote ? [didNotConvergeNote] : []),
   ]),
 ];
 
@@ -266,6 +279,27 @@ const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
           <span>{item.label}</span>
         </div>
       ))
+    }
+    {
+      hasDidNotConverge && (
+        <div class="crossover-point__legend-item">
+          <svg
+            class="crossover-point__legend-swatch"
+            viewBox={legendSwatchViewBox}
+            aria-hidden="true"
+          >
+            <circle
+              cx={legendMarkerCx}
+              cy={LEGEND_LINE_Y_PX}
+              r={MARKER_RADIUS_PX}
+              fill="var(--color-bg, #111)"
+              stroke="var(--color-fg)"
+              stroke-width="1.2"
+            />
+          </svg>
+          <span>did not converge</span>
+        </div>
+      )
     }
   </div>
 

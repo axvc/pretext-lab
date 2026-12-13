@@ -32,6 +32,9 @@ export const SummarySchema = z.object({
   n: posInt,
 });
 
+/** AXV-629 cold/warm label. Optional so older records without it still parse. */
+export const CacheStateSchema = z.enum(["cold", "warm"]);
+
 export const PageCellSchema = z
   .looseObject({
     key: z.string().min(1),
@@ -45,6 +48,11 @@ export const PageCellSchema = z
     truncated: z.boolean(),
     /** AXV-764: which cell limit stopped sampling. Absent on older records. */
     stopReason: z.enum(["timed-budget", "wall-cap"]).optional(),
+    /**
+     * AXV-629: cold vs warm cache mode for this cell. Absent on older records
+     * (including Exp 01 and early Exp 02 exports); bulk harness always writes it.
+     */
+    cacheState: CacheStateSchema.optional(),
     summary: SummarySchema.nullable(),
     error: z.object({ name: z.string(), message: z.string() }).nullable(),
   })
@@ -117,6 +125,8 @@ export const PageRunRecordSchema = z
       cooldownMs: z.number().int().nonnegative(),
       lengths: z.array(posInt),
       strategyOrder: z.array(z.enum(STRATEGIES)),
+      /** AXV-629: optional on older records; bulk harness writes cold|warm. */
+      cacheState: CacheStateSchema.optional(),
     }),
     fixtures: z.array(
       z.looseObject({

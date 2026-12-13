@@ -300,6 +300,30 @@ describe("bulkCanvasStrategy", () => {
     expect(after).toBe(before + 2);
     b.teardown?.();
   });
+
+  it("reuses opts.wordWidths in warm mode without re-measuring or clearing on teardown", async () => {
+    const calls: string[] = [];
+    installCanvas2dStub((text) => {
+      calls.push(text);
+      return text.length * 8;
+    });
+    const shared = new Map<string, number>();
+    const warm = await bulkCanvasStrategy.prepareForTexts(["shared word"], {
+      wordWidths: shared,
+    });
+    expect(shared.has("shared")).toBe(true);
+    expect(calls.filter((c) => c === "shared" || c === "word")).toHaveLength(2);
+    warm.teardown?.();
+    expect(shared.has("shared")).toBe(true);
+
+    const before = calls.filter((c) => c === "shared" || c === "word").length;
+    const again = await bulkCanvasStrategy.prepareForTexts(["shared word"], {
+      wordWidths: shared,
+    });
+    expect(calls.filter((c) => c === "shared" || c === "word")).toHaveLength(before);
+    again.teardown?.();
+    expect(shared.size).toBe(2);
+  });
 });
 
 describe("bulkPretextStrategy", () => {

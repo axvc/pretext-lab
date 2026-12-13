@@ -9,7 +9,7 @@ import type { BulkStrategy } from "./bulk-types";
  * re-layout (never recreated during measureAll). Timed samples are layout only;
  * prepareMs stays separate. prepareMs and layout timings are never summed in
  * data. Cache cold/warm is applied by the session via clearCache() before
- * prepareForTexts, not inside this strategy.
+ * prepareForTexts (AXV-629), not inside this strategy.
  */
 export const bulkPretextStrategy: BulkStrategy = {
   name: "pretext",

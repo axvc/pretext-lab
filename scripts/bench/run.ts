@@ -78,10 +78,10 @@ import {
   flagPresent,
   parseBenchMode,
   parseBrowsers,
-  parseBulkCacheState,
   parseBulkScenarios,
   parseBulkStrategies,
   parseNumberList,
+  resolveBulkCacheStateFlag,
   singlePlanKeys,
   slotDeadlineMs,
   type BulkPageOpts,
@@ -425,7 +425,9 @@ async function main(): Promise<void> {
       scenarios: { type: "string" },
       strategies: { type: "string" },
       identical: { type: "boolean", default: false },
-      "cache-state": { type: "string", default: "cold" },
+      /** AXV-629 short form; same as --cache-state. */
+      cache: { type: "string" },
+      "cache-state": { type: "string" },
       warmup: { type: "string" },
       iterations: { type: "string" },
       "max-duration-ms": { type: "string" },
@@ -456,6 +458,14 @@ async function main(): Promise<void> {
     pnpm bench:run -- --mode bulk --browsers safari,chrome,firefox \\
       --n 10,100 --scenarios first-render,re-layout --campaign <id> --kind benchmark --seed <n>
 
+  Cold vs warm mini-study at N=1000 (AXV-629), six runs (3 browsers × cold/warm):
+    pnpm bench:run -- --mode bulk --browsers chrome,firefox,safari \\
+      --n 1000 --scenarios first-render,re-layout --cache cold \\
+      --campaign exp02-cache-cold-YYYYMMDD --kind benchmark --seed <n>
+    pnpm bench:run -- --mode bulk --browsers chrome,firefox,safari \\
+      --n 1000 --scenarios first-render,re-layout --cache warm \\
+      --campaign exp02-cache-warm-YYYYMMDD --kind benchmark --seed <n>
+
 Duration budget:
   --max-duration-ms <n>     Per-cell timed-loop budget (Exp 01 default 60000;
                             bulk omits this so planBulkSampling decides, capped at 30 s)
@@ -480,7 +490,13 @@ Short Mac mini smoke (expect DOM-5000 truncation at a 5 s cell budget):
 Bulk smoke:
   pnpm bench:run -- --mode bulk --kind smoke --browsers chrome \\
     --n 10 --scenarios first-render --strategies canvas,pretext \\
-    --repeats 1 --allow-truncation --campaign smoke-bulk-<id>`);
+    --repeats 1 --allow-truncation --campaign smoke-bulk-<id>
+
+Cache mode (bulk only):
+  --cache cold|warm           AXV-629; default cold when omitted.
+                              warm runs an untimed pre-warm before timed prepare
+                              (required for single-N fresh-page mini-study runs).
+  --cache-state cold|warm     Same as --cache (legacy name)`);
     process.exit(0);
   }
 
@@ -540,7 +556,7 @@ Bulk smoke:
   let bulkScenarios = parseBulkScenarios(undefined);
   let bulkStrategies = parseBulkStrategies(undefined);
   let identical = false;
-  let cacheState = parseBulkCacheState(undefined);
+  let cacheState = resolveBulkCacheStateFlag({});
 
   try {
     if (mode === "bulk") {
@@ -551,7 +567,10 @@ Bulk smoke:
       bulkScenarios = parseBulkScenarios(values.scenarios);
       bulkStrategies = parseBulkStrategies(values.strategies);
       identical = Boolean(values.identical);
-      cacheState = parseBulkCacheState(values["cache-state"]);
+      cacheState = resolveBulkCacheStateFlag({
+        cache: values.cache,
+        cacheState: values["cache-state"],
+      });
     } else {
       lengths = parseNumberList(values.lengths, [10, 100, 1000, 5000]);
     }
@@ -561,7 +580,9 @@ Bulk smoke:
   }
 
   console.log(
-    `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation}`,
+    mode === "bulk"
+      ? `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation} cache=${cacheState} n=${paragraphCounts.join(",")}`
+      : `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation}`,
   );
 
   // Static budget preflight when --sample-cost-ms covers planned cells.

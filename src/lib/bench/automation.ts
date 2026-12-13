@@ -69,7 +69,10 @@ export type BulkRunOpts = {
   vocabularySize?: number;
   /** Control corpus: N copies of one paragraph. Default false (distinct). */
   identical?: boolean;
-  /** cold (default) clears pretext cache before prepare; warm leaves it. */
+  /**
+   * cold (default) clears pretext cache before prepare; warm leaves it (AXV-629).
+   * Query string may use `cacheState` or `cache`.
+   */
   cacheState?: BulkCacheState;
   allowTruncation?: boolean;
   sampleCostMsByKey?: Record<string, number>;
@@ -292,7 +295,7 @@ export function parseAutoParams(search: string): RunOpts | null {
 /**
  * Parses bulk auto params: `?auto=1&mode=bulk&n=10&scenarios=first-render,re-layout
  * &strategies=dom-batched,dom-thrashed,canvas,pretext&warmup=5&iterations=20
- * &identical=1&cacheState=cold&label=x`.
+ * &identical=1&cacheState=cold&label=x` (or `cache=cold`).
  * Returns null unless `auto=1` and `mode=bulk`.
  */
 export function parseBulkAutoParams(search: string): BulkRunOpts | null {
@@ -342,12 +345,10 @@ export function parseBulkAutoParams(search: string): BulkRunOpts | null {
   if (identicalRaw === "1" || identicalRaw === "true") opts.identical = true;
   else if (identicalRaw === "0" || identicalRaw === "false") opts.identical = false;
 
-  const cacheState = params.get("cacheState");
-  if (
-    cacheState &&
-    (BULK_CACHE_STATES as readonly string[]).includes(cacheState)
-  ) {
-    opts.cacheState = cacheState as BulkCacheState;
+  // Prefer cacheState when both are present and valid; else accept cache=.
+  const cacheRaw = params.get("cacheState") ?? params.get("cache");
+  if (cacheRaw && (BULK_CACHE_STATES as readonly string[]).includes(cacheRaw)) {
+    opts.cacheState = cacheRaw as BulkCacheState;
   }
 
   const label = params.get("label");

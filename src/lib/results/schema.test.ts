@@ -62,6 +62,45 @@ describe("PageRunRecord schema", () => {
     const result = parsePageRunRecord(page);
     expect(result.ok && (result.value as Record<string, unknown>).futureField).toEqual({ a: 1 });
   });
+
+  it("accepts optional cacheState cold|warm and still parses records without it (AXV-629)", () => {
+    const without = pageRecord();
+    expect(without.config).not.toHaveProperty("cacheState");
+    expect(without.cells[0]).not.toHaveProperty("cacheState");
+    expect(parsePageRunRecord(without).ok).toBe(true);
+
+    const withCache = pageRecord();
+    (withCache.config as { cacheState?: string }).cacheState = "warm";
+    (withCache.cells[0] as { cacheState?: string }).cacheState = "cold";
+    expect(parsePageRunRecord(withCache).ok).toBe(true);
+
+    const bad = pageRecord();
+    (bad.config as { cacheState?: string }).cacheState = "tepid";
+    const result = parsePageRunRecord(bad);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.errors.join("\n")).toMatch(/cacheState/);
+  });
+
+  it("still accepts committed Exp 02 matrix shape with cacheState warm", () => {
+    const page = pageRecord();
+    page.experiment = "02-bulk-harness";
+    (page.config as { cacheState?: string; mode?: string; paragraphCounts?: number[] }).cacheState =
+      "warm";
+    (page.config as { mode?: string }).mode = "bulk";
+    (page.config as { paragraphCounts?: number[] }).paragraphCounts = [1000];
+    page.cells[0] = {
+      ...page.cells[0]!,
+      key: "pretext-first-render-n1000",
+      strategy: "pretext" as never,
+      scenario: "first-render",
+      batchSize: 1,
+      cacheState: "warm",
+      prepareMs: 12,
+      layoutMs: 3,
+    } as never;
+    page.config.strategyOrder = ["pretext"] as never;
+    expect(parsePageRunRecord(page).ok).toBe(true);
+  });
 });
 
 describe("percentile policy in summary storage", () => {

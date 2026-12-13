@@ -493,7 +493,9 @@ Bulk smoke:
     --repeats 1 --allow-truncation --campaign smoke-bulk-<id>
 
 Cache mode (bulk only):
-  --cache cold|warm           AXV-629; default cold when omitted
+  --cache cold|warm           AXV-629; default cold when omitted.
+                              warm runs an untimed pre-warm before timed prepare
+                              (required for single-N fresh-page mini-study runs).
   --cache-state cold|warm     Same as --cache (legacy name)`);
     process.exit(0);
   }

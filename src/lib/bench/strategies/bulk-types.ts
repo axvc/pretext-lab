@@ -35,11 +35,17 @@ export const BULK_SCENARIOS: readonly BulkScenario[] = ["first-render", "re-layo
  * (attach / read / detach each sample) versus re-layout (attach once, then
  * width-change + read while attached).
  *
- * Keep this contract small: font + scenario only. Cache cold/warm is owned by
- * the session (clearCache before prepare), not by individual strategies.
+ * Cache cold/warm policy is owned by the session. The optional `wordWidths`
+ * map is only for AXV-629 warm canvas reuse; cold must omit it.
  */
 export type BulkPrepareOpts = PrepareOpts & {
   scenario?: BulkScenario;
+  /**
+   * AXV-629 warm canvas only: reuse this Map instead of allocating empty.
+   * Cold prepares must omit this so each prepare gets a brand-new empty Map.
+   * Teardown must not clear a shared map.
+   */
+  wordWidths?: Map<string, number>;
 };
 
 /**
@@ -60,21 +66,25 @@ export type BulkStrategy = {
  * Recorded on page config and each cell as `cacheState`. CLI / query may also
  * say `cache` / `--cache`; both resolve to this value.
  *
- * Cold vs warm invariants (session-owned; strategies do not take a cache opt):
+ * Cold vs warm invariants (session-owned):
  *
- * - **cold / pretext:** `clearCache()` runs immediately before that cell's
- *   `prepareForTexts`, so `segmentMetricCaches` starts empty. `prepareMs` is
- *   the cold-prepare cost. Timed layout samples reuse those prepared handles
- *   (handles keep widths after a later `clearCache`). Estimate/warmup after
- *   prepare must not call `clearCache` again in a way that forces a second
- *   cold prepare for the timed path when prepared state is handed off.
- * - **cold / canvas:** every `prepareForTexts` builds a fresh
- *   `Map<string, number>` (no module-level width cache).
- * - **cold / DOM:** Mac runner opens a fresh page before main bulk work so
- *   layout/style/font caches for the page start cold; in-page session does
- *   not reload between cells.
- * - **warm:** leave Pretext global caches, canvas Maps from prior work, and
- *   the browser tab as they are (matches `exp02-matrix-20261210`).
+ * - **cold / pretext:** `clearCache()` immediately before that cell's timed
+ *   `prepareForTexts`. No warming pass. `prepareMs` is true cold prepare.
+ * - **cold / canvas:** every `prepareForTexts` allocates a brand-new empty
+ *   `Map<string, number>`. No warming pass; never reuse a shared Map.
+ * - **cold / DOM:** no warming pass; Mac runner fresh page before main work.
+ * - **warm (all series):** run an **untimed** warming pass on this cell's
+ *   texts/font **before** the timed `prepareForTexts`, so caches are populated
+ *   when `prepareMs` is measured. Required for single-N fresh-page runs
+ *   (`--n 1000`): leave-alone is not enough when there is no prior cell.
+ *   - pretext: untimed prepare + teardown (no `clearCache`)
+ *   - canvas: untimed prepare into a session Map, then timed prepare reuses it
+ *   - DOM: untimed prepare + `measureAll(600)` + teardown
+ *
+ * Note: `exp02-matrix-20261210` is labeled `cacheState: "warm"` with the older
+ * leave-alone semantics across a multi-N sweep on one page (later N cells
+ * inherited Pretext/DOM warmth from earlier cells). The mini-study warm path
+ * is explicit pre-warm so a lone N=1000 cell on a fresh page is actually warm.
  */
 export type BulkCacheState = "cold" | "warm";
 

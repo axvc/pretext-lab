@@ -159,14 +159,20 @@ Four series: `dom-batched`, `dom-thrashed`, `canvas`, `pretext`.
 
 Recorded on page `config.cacheState` and each cell. Optional in the Zod schema so older committed runs without the field still parse.
 
-- **canvas:** the word-width `Map` lives for the whole cell and starts empty on every `prepareForTexts` (no module-level cache). Distinct vs identical fixtures change how much the shared map hits across paragraphs. Cold canvas is inherent on each prepare.
-- **pretext:** the library keeps a global metric cache (`segmentMetricCaches`). `cacheState: "cold"` calls `clearCache()` immediately before `prepareForTexts` for the pretext series so `prepareMs` measures true cold prepare. Timed layout samples reuse those prepared handles (handles keep widths after a later `clearCache`). Do **not** clear between timed samples. `warm` leaves the cache as it is (main matrix behavior).
-- **DOM:** cold means a fresh page/tab before the measurement. The Mac runner already opens a fresh `/bench/bulk` page before main work (canary bookends). Warm means a warmed tab (matching the matrix).
-- Applied **per cell**, before that cell's prepare, including the per-cell budget preflight estimate. When preflight hands off prepared state to the timed pass, cold is not cleared again (the timed pass reuses that prepare). Without a handoff, a cold timed prepare clears so a prior estimate cannot warm pretext before a fresh timed prepare.
+| Mode | Pretext | Canvas | DOM |
+| --- | --- | --- | --- |
+| **cold** | `clearCache()` immediately before timed `prepareForTexts`. No warming pass. | Brand-new empty `Map` per prepare. No warming pass. | No warming pass; Mac runner fresh page before main work. |
+| **warm** | Untimed prepare + teardown (no `clearCache`) **before** timed prepare, so `segmentMetricCaches` is populated when `prepareMs` is measured. | Untimed prepare fills a session `Map`; timed prepare reuses it (no repeat `measureText` for cached words). | Untimed prepare + `measureAll(600)` + teardown before timed prepare, so font/layout caches on the tab are hot. |
+
+Applied **per cell**, before that cell's prepare (including budget preflight). When preflight hands off prepared state, the timed pass does not clear or re-warm. Without a handoff, cold clears again before timed prepare; warm runs the untimed warming pass again before a fresh timed prepare.
+
+**Why warm must pre-warm (not leave-alone):** a mini-study run opens a fresh `/bench/bulk` page and measures only `--n 1000`. With no prior cell, leave-alone warm would still see empty Pretext/Canvas/DOM caches on the first cell. Explicit pre-warm fixes that.
+
+**Relation to `exp02-matrix-20261210`:** all nine committed matrix runs are labeled `cacheState: "warm"`. That campaign used leave-alone semantics across a multi-N sweep on one page (later N cells inherited Pretext/DOM warmth from earlier cells). The mini-study warm path is stricter: explicit pre-warm so a lone N=1000 cell on a fresh page is actually warm.
 
 #### Cold vs warm mini-study at N=1000
 
-Separate from the main N-sweep. Six publishable runs on the Mac mini M4: 3 browsers × `{cold,warm}`, each covering both scenarios and all four strategies at `N=1000` only.
+Six publishable runs on the Mac mini M4: 3 browsers × `{cold,warm}`, each covering both scenarios and all four strategies at `N=1000` only.
 
 ```bash
 pnpm bench:build && pnpm bench:drivers
@@ -245,7 +251,7 @@ Bulk CLI notes:
 | `--warmup` | `5` | |
 | `--iterations` / `--max-duration-ms` | omitted | Omit so `planBulkSampling` decides; passing either overrides |
 | `--identical` | `false` | Control corpus: N copies of one paragraph |
-| `--cache` / `--cache-state` | `cold` | AXV-629 cold vs warm. `--cache` is the short form; both accept `cold\|warm`. Omit → cold (existing default). Main matrix used `warm`. |
+| `--cache` / `--cache-state` | `cold` | AXV-629 cold vs warm. `--cache` is the short form; both accept `cold\|warm`. Omit → cold. Warm runs an untimed pre-warm before timed prepare (required for single-N fresh-page runs). |
 | `--allow-truncation` | off for benchmark | Required only when you want to proceed with unverified / short budgets |
 | `--sample-cost-ms` | unset | Intentional per-cell overrides only. The runner may estimate up front to log warnings or refuse a hard budget; it does not copy those estimates into `runBulk`, so per-cell preflight, re-layout handoff, and the wall cap stay inside the page session. |
 

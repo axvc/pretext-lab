@@ -31,6 +31,7 @@ import { bulkDomBatchedStrategy, bulkDomThrashedStrategy } from "./strategies/bu
 import { bulkPretextStrategy } from "./strategies/bulk-pretext";
 import type {
   BulkCacheState,
+  BulkPrepareOpts,
   BulkPreparedMeasurer,
   BulkScenario,
   BulkStrategy,
@@ -71,17 +72,13 @@ export function bulkFixtureId(
 }
 
 /**
- * Apply cacheState before prepareForTexts for a cell (AXV-629).
+ * Apply cold-only cache reset before prepareForTexts (AXV-629).
  *
- * Invariant (cold):
- * - pretext: call clearCache() so segmentMetricCaches is empty when prepare
- *   starts. prepareMs then measures true cold prepare. Do not clear between
- *   timed layout samples: prepared handles keep their widths, and clearing
- *   mid-cell would not re-cold the timed layout path in a meaningful way.
- * - canvas: no-op here; prepareForTexts always allocates a fresh Map.
- * - DOM: no-op here; fresh-page cold start is the Mac runner's job.
+ * Cold / pretext: clearCache() so segmentMetricCaches is empty when prepare
+ * starts. Cold / canvas and DOM: no-op here (fresh Map / no warming pass).
  *
- * Invariant (warm): leave caches alone (matrix behavior).
+ * Warm does not clear; see `preWarmBulkStrategy` for the untimed warming pass
+ * that must run before timed prepare on a fresh page.
  *
  * Called before each cell's prepare (including budget preflight). When a
  * per-cell preflight hands off its prepared measurer, the timed pass skips
@@ -96,6 +93,82 @@ export function applyBulkCacheState(
   if (cacheState === "cold" && strategyName === "pretext") {
     (deps.clearCache ?? clearCache)();
   }
+}
+
+/**
+ * Untimed warming pass before a warm cell's timed prepare (AXV-629).
+ *
+ * On a fresh page with only `--n 1000`, leave-alone warm would still measure
+ * cold caches on the first cell. This pass populates strategy caches outside
+ * prepareMs and outside timed samples, then tears down local handles/DOM.
+ *
+ * - pretext: prepare + teardown (no clearCache) fills segmentMetricCaches
+ * - canvas: prepare into `warmCanvasWordWidths` (created if missing), teardown
+ *   keeps the shared Map
+ * - DOM: prepare + measureAll(widthPx) + teardown warms font/layout on the tab
+ *
+ * Returns the session canvas Map (warm canvas only) for the timed prepare to reuse.
+ */
+export async function preWarmBulkStrategy(input: {
+  strategyName: BulkStrategyName;
+  cacheState: BulkCacheState;
+  texts: string[];
+  font: string;
+  scenario: BulkScenario;
+  widthPx: number;
+  strategy: BulkStrategy;
+  warmCanvasWordWidths?: Map<string, number>;
+}): Promise<Map<string, number> | undefined> {
+  if (input.cacheState !== "warm") return input.warmCanvasWordWidths;
+
+  if (input.strategyName === "canvas") {
+    const wordWidths = input.warmCanvasWordWidths ?? new Map<string, number>();
+    const warmed = await input.strategy.prepareForTexts(input.texts, {
+      font: input.font,
+      scenario: input.scenario,
+      wordWidths,
+    });
+    warmed.teardown?.();
+    return wordWidths;
+  }
+
+  const warmed = await input.strategy.prepareForTexts(input.texts, {
+    font: input.font,
+    scenario: input.scenario,
+  });
+  try {
+    if (
+      input.strategyName === "dom-batched" ||
+      input.strategyName === "dom-thrashed"
+    ) {
+      warmed.measureAll(input.widthPx);
+    }
+  } finally {
+    warmed.teardown?.();
+  }
+  return input.warmCanvasWordWidths;
+}
+
+/** Build prepare opts; pass shared wordWidths only for warm canvas. */
+export function bulkPrepareOpts(input: {
+  strategyName: BulkStrategyName;
+  cacheState: BulkCacheState;
+  font: string;
+  scenario: BulkScenario;
+  warmCanvasWordWidths?: Map<string, number>;
+}): BulkPrepareOpts {
+  const opts: BulkPrepareOpts = {
+    font: input.font,
+    scenario: input.scenario,
+  };
+  if (
+    input.cacheState === "warm" &&
+    input.strategyName === "canvas" &&
+    input.warmCanvasWordWidths
+  ) {
+    opts.wordWidths = input.warmCanvasWordWidths;
+  }
+  return opts;
 }
 
 /**
@@ -197,9 +270,10 @@ export type BulkSessionConfig = {
    */
   identical?: boolean;
   /**
-   * cold (default) or warm (AXV-629). See BulkCacheState / applyBulkCacheState.
-   * Applied before each cell's prepare. When preflight hands off prepared
-   * state, the timed pass does not clear again.
+   * cold (default) or warm (AXV-629). See BulkCacheState, applyBulkCacheState,
+   * and preWarmBulkStrategy. Cold clears Pretext before prepare; warm runs an
+   * untimed warming pass before timed prepare. When preflight hands off
+   * prepared state, the timed pass does not clear or re-warm.
    */
   cacheState?: BulkCacheState;
   allowTruncation?: boolean;
@@ -223,6 +297,12 @@ export type BulkSessionConfig = {
    * never holds another cell's prepared state while a different cell runs.
    */
   preflightPreparedByKey?: Record<string, BulkPreparedHandoff>;
+  /**
+   * AXV-629 warm-only session Map for canvas word widths. Filled by
+   * preWarmBulkStrategy and reused by timed canvas prepareForTexts. Never set
+   * or used when cacheState is cold.
+   */
+  warmCanvasWordWidths?: Map<string, number>;
 };
 
 /** Preflight → timed-cell handoff for a measured cell. */
@@ -702,11 +782,29 @@ async function measureOneBulkCellBudget(
       vocabularySize: config.vocabularySize,
       identical: config.identical,
     });
-    applyBulkCacheState(strategyName, config.cacheState!);
-    prepared = await strategies[strategyName].prepareForTexts(texts, {
-      font: config.font,
+    const cacheState = config.cacheState!;
+    applyBulkCacheState(strategyName, cacheState);
+    // Warm: untimed pass so prepareMs below measures a populated cache.
+    config.warmCanvasWordWidths = await preWarmBulkStrategy({
+      strategyName,
+      cacheState,
+      texts,
+      font: config.font!,
       scenario,
+      widthPx: config.widthPx!,
+      strategy: strategies[strategyName],
+      warmCanvasWordWidths: config.warmCanvasWordWidths,
     });
+    prepared = await strategies[strategyName].prepareForTexts(
+      texts,
+      bulkPrepareOpts({
+        strategyName,
+        cacheState,
+        font: config.font!,
+        scenario,
+        warmCanvasWordWidths: config.warmCanvasWordWidths,
+      }),
+    );
     const prepareMs = prepared.prepareMs;
     const pass = makeTimedPass(prepared, scenario, config.widthPx!, config.reLayoutWidthPx!);
     const cellWallStart = now();
@@ -890,10 +988,27 @@ async function runOneBulkCell(
       // Clear again before the timed prepare when cold, so a prior preflight
       // estimate cannot warm pretext before this cell's timed samples.
       applyBulkCacheState(strategyName, cacheState);
-      prepared = await strategy.prepareForTexts(texts, {
-        font: config.font,
+      // Warm: untimed pass so the timed prepareMs below sees populated caches.
+      config.warmCanvasWordWidths = await preWarmBulkStrategy({
+        strategyName,
+        cacheState,
+        texts,
+        font: config.font!,
         scenario,
+        widthPx,
+        strategy,
+        warmCanvasWordWidths: config.warmCanvasWordWidths,
       });
+      prepared = await strategy.prepareForTexts(
+        texts,
+        bulkPrepareOpts({
+          strategyName,
+          cacheState,
+          font: config.font!,
+          scenario,
+          warmCanvasWordWidths: config.warmCanvasWordWidths,
+        }),
+      );
     }
     const prepareMs = prepared.prepareMs;
     const pass = makeTimedPass(prepared, scenario, widthPx, reLayoutWidthPx);

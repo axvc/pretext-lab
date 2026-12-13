@@ -24,6 +24,7 @@ import {
 import { isBulkNonConvergenceBudget } from "../../src/lib/bench/bulk-session";
 import { CAMPAIGN_ID_RE, RUN_KINDS, type RunKind } from "../../src/lib/results/schema";
 import { evaluateAcceptance } from "../../src/lib/results/accept";
+import { formatBulkDriftLog } from "../../src/lib/results/drift";
 import { canaryDriftPct } from "../../src/lib/results/policy";
 import { paths, writeJson } from "../results/io";
 import { buildRunRecord, cellP50, type BuildMarker } from "./assemble";
@@ -1195,6 +1196,14 @@ Cache mode (bulk only):
             );
             if (acceptance.warnings.length) {
               console.warn(`warnings: ${acceptance.warnings.join("; ")}`);
+            }
+            // AXV-527: log within-cell drift for every bulk strategy/cell in this run.
+            if (mode === "bulk") {
+              console.log(
+                formatBulkDriftLog(
+                  record.page.cells as Parameters<typeof formatBulkDriftLog>[0],
+                ),
+              );
             }
 
             slot.status = "done";

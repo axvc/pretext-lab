@@ -400,11 +400,50 @@ The Experiment 01 page text was corrected in the same period: warmup is 500 call
 
 ## Stage 2: Bulk Measurement
 
-**Date:** 2026-08-23
-**Experiment:** `02-bulk`
-**Status:** In progress — fixtures calibrated (AXV-627), timings pending (AXV-631)
+**Date:** 2026-12-13
+**Experiment:** `02-bulk` (campaign `exp02-matrix-20261210`; cold/warm mini-study `exp02-cache-*-20261213`)
+**Status:** Complete (AXV-627 fixtures, AXV-631 calibration log, AXV-527 GC drift)
 
-### Fixture calibration (AXV-627)
+### Test environment
+
+Numbers below are read from the nine accepted `exp02-matrix-20261210` run JSONs and the seven AXV-629 cold/warm run JSONs committed under `results/runs/02-bulk-harness/`.
+
+- **Machine:** a real consumer Mac mini M4 (label `Mac mini M4`), Apple M4, 10 cores, 16 GB RAM, `arm64`, macOS 27.0.1
+- **Build under test (matrix):** production build of git `78828265ef997364cb02dc78b17c171fbf02e847`, headed stock browsers, DevTools closed, idle gate passed
+- **Chrome (matrix):** 158.0.8127.108 (chromedriver matching)
+- **Firefox (matrix):** 161.0.1
+- **Safari (matrix):** 27.0.1 via safaridriver
+- **Timer precision (page.env):** Chrome ≈0.1 ms; Firefox and Safari 1 ms
+- **Chrome patch between AXV-629 campaigns:** cold runs used Chrome 158.0.8127.108; warm runs used Chrome 158.0.8127.109 (auto-update between campaigns). Safari 27.0.1 and Firefox 161.0.1 unchanged.
+
+> **Inherited from Stage 1 (not repeated).** `dev` vs `prod` build comparison and DevTools-open overhead were calibrated in Stage 1 Conditions 4 and 5. Stage 2 matrix and cold/warm campaigns used production builds with DevTools closed only. Published Exp 02 numbers stay on prod / DevTools-closed.
+
+### Fixture parameters
+
+Matrix campaign config (every `exp02-matrix-20261210` run):
+
+| Field | Value |
+|-------|-------|
+| `seed` | `526` |
+| `identical` | `false` (`distinct` mode; fixture ids `bulk-distinct@N@526`) |
+| `vocabularySize` | `13805` (pinned to max N = 10000) |
+| `cacheState` | `warm` (leave-alone warmth across the N-sweep on one page) |
+| Generator | `bulkFixture` in `src/lib/bench/text-fixtures.ts` |
+| Defaults (generator) | `meanChars: 500`, `spreadChars: 150`, uniform target length on `[350, 650]`, `punctuation: true` |
+
+Measured length stats for seed `526`, vocabulary `13805`, distinct mode (computed from `bulkFixture` in-repo):
+
+| N | mean chars | sd chars | min | max |
+|---|------------|----------|-----|-----|
+| 10 | 463.4 | 63.1 | 368 | 586 |
+| 100 | 518.0 | 90.1 | 352 | 669 |
+| 1 000 | 511.6 | 86.5 | 352 | 680 |
+| 5 000 | 508.6 | 87.8 | 351 | 694 |
+| 10 000 | 508.0 | 88.1 | 351 | 694 |
+
+AXV-629 cold/warm mini-study used the same generator defaults with `seed: 20261213`, `N: 1000` only, and explicit `cacheState: cold|warm` (see Cache state below).
+
+#### Fixture calibration notes (AXV-627)
 
 Experiment 01 fed every strategy `loremOfLength(n)`: one 19-word lorem string
 repeated until it reached the target length. At single-measurement scale that
@@ -511,6 +550,207 @@ Generating 10 000 paragraphs (5.1 MB) takes ~180 ms in Node 22. One-time, and
 outside every timed section, but the bulk runner must generate before
 `performance.now()` starts, not lazily inside the measured loop.
 
+### Sampling policy
+
+Bulk cells use `batchSize: 1` (one timed sample = one pass over N paragraphs). Depth comes from `planBulkSampling` / `chooseBulkSamplingTier` in `src/lib/bench/bulk-sampling.ts` (AXV-522 / AXV-526 / AXV-758 / AXV-766):
+
+| Tier | Target n | Published percentiles |
+|------|----------|------------------------|
+| deep | ≥500 | p50, p95, p99 |
+| shallow | ≥100 | p50, p95 |
+| capped | `floor(budget / (passMs × 1.05))` | p50 only when n is small; p95/p99 only if earned |
+
+Policy constants (`src/lib/results/policy.ts`): p95 only at n≥100, p99 only at n≥500. Truncated or non-converged cells store p50 only.
+
+**Adaptive convergence / budgets (AXV-758 / AXV-764 / AXV-766):**
+
+- Timed sample budget: `BULK_NON_CONVERGENCE_MS` = 30 s (`totalTimedMs`). Stopping short of planned n records `didNotConverge` with `stopReason: "timed-budget"`.
+- Cell wall cap: `BULK_CELL_WALL_CAP_MS` = 60 s (includes untimed restore / establish / estimate). Hitting it records `didNotConverge` with `stopReason: "wall-cap"`.
+- Planning margin 1.05 so mean-above-p50 runs still finish the planned n inside the timed budget.
+- Completing the planned n is convergence even if `totalTimedMs` slightly overshoots 30 s.
+- Matrix config recorded `warmup: 5`, `iterations: 500` (deep target), `maxDurationMs: 30000`.
+
+Observed sampling on Chrome matrix run r1 (representative; other engines follow the same planner):
+
+| Cell class | Typical n | Tier / stop |
+|------------|-----------|-------------|
+| cheap cells (canvas / pretext, small N) | 500 | deep |
+| `dom-*-first-render` N=5000 | 100 | shallow |
+| `dom-batched-first-render` N=10000 | 67 | capped + `timed-budget` DNC |
+| `dom-batched-re-layout` N=10000 | ~446-450 | deep target, `wall-cap` DNC |
+| `dom-thrashed-re-layout` N=5000/10000 (Chrome) | 0 | capped + `wall-cap` DNC |
+
+### Cross-run variance check (±15%)
+
+Same Stage 1 bar: between-run coefficient of variation of p50 within 15% per browser and cell (`CAMPAIGN_MAX_CV_PCT`, AXV-526). Checked with `pnpm results:check --campaign exp02-matrix-20261210` on the nine accepted matrix runs (3 per browser).
+
+**Verdict: PASS.** Zero cells failed the ±15% CV gate.
+
+| Bucket | Count (approx.) | Notes |
+|--------|-----------------|-------|
+| checked (CV gate applied) | 47 | Highest CV among checked cells: Firefox `canvas-re-layout-n10000` at **2.83%** |
+| below-resolution (skipped) | many small cells | Median p50 < `20 × timerPrecisionMs` (AXV-763). Firefox/Safari 1 ms timers skip most sub-20 ms cells |
+| excluded (no summary) | 3 | Listed below |
+
+**Excluded cells (did not converge with no summary):**
+
+| Browser | Cell | What happened |
+|---------|------|---------------|
+| Chrome | `dom-thrashed-re-layout-n5000` | n=0, `wall-cap` on all 3 runs |
+| Chrome | `dom-thrashed-re-layout-n10000` | n=0, `wall-cap` on all 3 runs |
+| Safari | `dom-thrashed-re-layout-n10000` | n=0, `wall-cap` on all 3 runs |
+
+**Related non-convergence that still produced a summary (CV may still apply):**
+
+| Browser | Cell | nSamples | stopReason |
+|---------|------|----------|------------|
+| Chrome | `dom-batched-first-render-n10000` | 67 | `timed-budget` |
+| Chrome | `dom-batched-re-layout-n10000` | ~446-450 | `wall-cap` |
+| Firefox | `dom-thrashed-first-render-n10000` | 50-51 | `timed-budget` on 1 of 3 runs |
+| Firefox | `dom-thrashed-re-layout-n5000` | 27 | `wall-cap` |
+| Firefox | `dom-thrashed-re-layout-n10000` | 3 | `wall-cap` |
+| Safari | `dom-thrashed-re-layout-n5000` | 13 | `wall-cap` |
+
+`dom-thrashed` re-layout at large N is expected to hit the wall cap: preflight establish + warmup/estimate with per-pass restore can burn the 60 s wall before timed samples start (documented in `docs/agents/benchmarking.md`). Largest fully converged `dom-thrashed-re-layout` series: Chrome N=1000 (n=100, not DNC); Safari N=5000 has a summary but DNC; Firefox N=10000 has n=3 with DNC.
+
+No checked cell exceeded ±15%. The matrix cross-run variance bar passes.
+
+### Cache state per condition (`cold` vs `warm`)
+
+AXV-629 mini-study at N=1000 only (`exp02-cache-cold-20261213`, `exp02-cache-warm-20261213`), seed `20261213`, production build `c38ff7f`, one repeat per browser. Conditions:
+
+| Mode | Pretext | Canvas | DOM |
+|------|---------|--------|-----|
+| cold | `clearCache()` before timed prepare | new empty `Map` per prepare | fresh page; no warming pass |
+| warm | untimed prepare/teardown before timed prepare | session `Map` reused | untimed prepare + `measureAll(600)` before timed prepare |
+
+**Committed runs (7):**
+
+| Status | Runs |
+|--------|------|
+| Accepted (5) | cold Safari `c1db` (-0.3% canary), cold Chrome `.108` `0a4d` (+0.5%), cold Firefox `f448` (-0.3%), warm Chrome `.109` `22b9` (-5.2%), warm Firefox `7027` (-1.0%) |
+| Rejected (2) | warm Safari `0e8d` (**+19.4%** canary drift), warm Safari retry `439e` (**+21.9%**). Both exceed the 10% canary gate. Tracked under **AXV-767**. No invented Safari warm row. |
+
+The main matrix (`exp02-matrix-20261210`) is labeled `cacheState: "warm"` with leave-alone semantics across the N-sweep. The mini-study warm path is stricter (explicit pre-warm on a fresh page at a single N). Full cold/warm ratios live in the AXV-629 write-up / `pnpm results:cache-compare`; this Stage 2 entry only records cache conditions and acceptance.
+
+### Inherited Stage 1 calibrations
+
+Explicitly **not** repeated for Stage 2:
+
+1. **dev vs prod build** (Stage 1 Condition 5): prod required for published numbers; Stage 2 used prod only.
+2. **DevTools overhead** (Stage 1 Condition 4): DevTools must stay closed; Stage 2 runs recorded `devtools: "closed"`.
+
+Stage 1 three-engine and extension (incognito) findings remain background context. Exp 02 publishable numbers come from the Mac mini matrix and cold/warm campaigns above.
+
+### GC Drift Calibration (AXV-527)
+
+Focus: consecutive-run layout p50 drift at **N=10000**, all four strategies × both scenarios, on `exp02-matrix-20261210`. Within-cell drift `(max - min) / p50` is stored on every bulk cell and logged by the Mac harness after each run (`formatBulkDriftLog`). Campaign analysis: `pnpm results:drift --campaign exp02-matrix-20261210`.
+
+These figures describe observed timing stability across repeats and within a cell's sample stream. They are not direct GC event traces.
+
+**Acceptable thresholds used here:**
+
+- Consecutive-run flag: abs delta % of layout p50 between chronological repeats > **5%** on a cell whose median p50 is above the timer-resolution floor (`20 × timerPrecisionMs`).
+- Publication blocker: cross-run p50 span overlapping the gap between neighboring **measured** strategies at the same N/scenario.
+
+#### Consecutive-run layout p50 at N=10000 (ms)
+
+Order is chronological by `page.startedAt`, not by the `:rN` label alone. In `exp02-matrix-20261210` the label suffixes were not executed in numeric order:
+
+| Browser | Chronological repeat order |
+|---------|----------------------------|
+| Chrome | r3 → r1 → r2 |
+| Firefox | r1 → r3 → r2 |
+| Safari | r2 → r1 → r3 |
+
+Values below are layout p50 in that chronological order. Half-median columns are first-half vs second-half sample medians from `halfSampleDrift` on the committed sample arrays.
+
+**Chrome 158.0.8127.108** (order r3 → r1 → r2)
+
+| Strategy | Scenario | p50 (ms) | delta % | Pattern | half-median delta % |
+|----------|----------|----------|---------|---------|---------------------|
+| dom-batched | first-render | 443.6 → 444.6 → 446.3 | +0.23, +0.38 | stable | -0.01, -0.13, -0.30 |
+| dom-batched | re-layout | 49.3 → 49.8 → 49.3 | +1.01, -1.00 | stable | 0.00, 0.00, +0.20 |
+| dom-thrashed | first-render | 488.7 → 492.25 → 492.0 | +0.73, -0.05 | stable | +0.26, +0.15, -0.02 |
+| dom-thrashed | re-layout | DNC (n=0, wall-cap) | - | did-not-converge | - |
+| canvas | first-render | 13.0 → 13.0 → 13.0 | 0, 0 | stable | +1.55, +0.78, -1.53 |
+| canvas | re-layout | 13.4 → 13.5 → 13.5 | +0.75, 0 | stable | +0.75, -1.11, -0.37 |
+| pretext | first-render | 4.0 → 4.0 → 4.0 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| pretext | re-layout | 2.8 → 2.8 → 2.7 | 0, -3.57 | jitter | 0.00, 0.00, 0.00 |
+
+**Firefox 161.0.1** (order r1 → r3 → r2)
+
+| Strategy | Scenario | p50 (ms) | delta % | Pattern | half-median delta % |
+|----------|----------|----------|---------|---------|---------------------|
+| dom-batched | first-render | 525 → 529 → 533 | +0.76, +0.76 | stable | 0.00, +0.09, -0.09 |
+| dom-batched | re-layout | 63 → 62 → 62 | -1.59, 0 | stable | **-3.17**, 0.00, 0.00 |
+| dom-thrashed | first-render | 588 → 588 → 591 | 0, +0.51 | stable | 0.00, +0.34, +0.17 |
+| dom-thrashed | re-layout | 3635 → 3647 → 3640 (n=3, DNC wall-cap) | +0.33, -0.19 | stable | n too small |
+| canvas | first-render | 34 → 34 → 34 | 0, 0 | stable | **-2.94**, 0.00, 0.00 |
+| canvas | re-layout | 34 → 34 → 32 | 0, **-5.88** | jitter | 0.00, 0.00, 0.00 |
+| pretext | first-render | 5 → 5 → 5 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| pretext | re-layout | 3 → 4 → 4 | +33.33, 0 | jitter | +33.33, 0.00, -12.50 (below 20 ms floor) |
+
+**Safari 27.0.1** (order r2 → r1 → r3)
+
+| Strategy | Scenario | p50 (ms) | delta % | Pattern | half-median delta % |
+|----------|----------|----------|---------|---------|---------------------|
+| dom-batched | first-render | 128 → 128 → 128 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| dom-batched | re-layout | 42 → 42 → 42 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| dom-thrashed | first-render | 255 → 257 → 255 | +0.78, -0.78 | stable | **+0.79**, -0.19, +0.20 |
+| dom-thrashed | re-layout | DNC (n=0, wall-cap) | - | did-not-converge | - |
+| canvas | first-render | 13 → 13 → 13 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| canvas | re-layout | 13 → 13 → 13 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| pretext | first-render | 6 → 6 → 6 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| pretext | re-layout | 4 → 4 → 4 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+
+For Chrome `dom-thrashed` re-layout, the largest converged N in this campaign is **N=1000** (p50 ≈ 227-229 ms, n=100, not DNC). At N=5000/10000 Chrome never started timed samples (n=0).
+
+#### Intra-cell drift
+
+Stored within-cell drift `(max - min) / p50` is often large on fast Pretext/Canvas cells (order 0.5-1.2) because a 1 ms timer step on a 3-6 ms p50 widens min/max. That is range width, not a rising sample trend.
+
+`halfSampleDrift` on committed N=10000 samples (chronological repeat order):
+
+- Pretext **first-render**: **0.00%** on every Chrome / Firefox / Safari repeat.
+- Pretext **re-layout**: 0.00% on Chrome and Safari; Firefox shows timer-quantization swings (+33.33% / 0.00% / -12.50%) on a 3-4 ms cell below the 20 ms floor.
+- Notable non-zero half-medians elsewhere include Firefox `dom-batched` re-layout r1 **-3.17%**, Firefox `canvas` first-render r1 **-2.94%**, Safari `dom-thrashed` first-render r2 **+0.79%**, and Chrome `canvas` first-render **+1.55% / +0.78% / -1.53%**. Observed half-median range across N=10000 cells with enough samples (excluding below-resolution Pretext re-layout on Firefox): about **-3.17% to +1.55%**.
+
+#### Pretext vs Exp 01 (~0% drift)
+
+Exp 01 Condition 2 saw Pretext layout drift essentially zero across 10 consecutive runs while DOM/Canvas crept +1-2%. At Exp 02 N=10000, with N prepared handles live for the whole cell:
+
+- Pretext **first-render** consecutive-run delta % is **0.00%** on Chrome, Firefox, and Safari (4.0 / 5.0 / 6.0 ms flat in chronological order).
+- Pretext **re-layout** is flat on Safari; Chrome ends 2.8 → 2.7 ms (-3.57%, under the 5% flag); Firefox 3 → 4 ms is a single 1 ms tick below the resolution floor used for flags.
+- Half-median trends do not show a rising slope for Pretext first-render.
+
+Conclusion: the ~0% Pretext first-render stability from Exp 01 still holds for bulk at N=10000 under live handles.
+
+#### Strategy-gap overlap (publication blocker check)
+
+Cross-run p50 span vs neighboring **measured** strategy gaps at N=10000: **no overlaps**. Chrome and Safari re-layout omit `dom-thrashed` (DNC, n=0); gap comparisons cover only strategies with samples. Example (Chrome first-render): pretext→canvas gap 9.0 ms with spans 0+0; canvas→dom-batched gap 431.6 ms with spans 0+2.7; dom-batched→dom-thrashed gap 47.4 ms with spans 2.7+3.6.
+
+`pnpm results:drift` prints publication-clearance wording only for accepted campaigns with matching `--n` cells and at least two repeats per browser. Cold-cache mini-study defaults (`--n 10000` with only N=1000 cells, or `--n 1000` with one repeat per browser) report insufficient data instead.
+
+#### Flags
+
+| Cell | Flag | Severity |
+|------|------|----------|
+| Firefox `canvas-re-layout-n10000` | chronological order r1 → r3 → r2 is 34 → 34 → 32 ms (delta 0%, then abs delta % 5.9); pattern jitter (step down, not a rebound) | Investigation note only. Campaign CV for this cell is 2.83% (under ±15%). Not a publication blocker. |
+| Chrome/Safari `dom-thrashed-re-layout-n10000` | did not converge (n=0, wall-cap) | Expected heavy cell; excluded from CV. Gap checks skip it. |
+| Firefox `pretext-re-layout-n10000` 3 → 4 ms | looks like +33% | Below timer-resolution floor; not flagged. |
+
+**No publication-blocking GC drift flag.** No measured cell's cross-run drift overlaps a strategy gap. Harness logging: within-cell drift is written on each bulk cell JSON (`drift`) and printed after every Mac bulk run; campaign consecutive-run tables via `pnpm results:drift`.
+
+### Acceptance check (Stage 2)
+
+| Check | Result |
+|-------|--------|
+| Cross-run CV ±15% (`exp02-matrix-20261210`) | **PASS** (max checked CV 2.83%) |
+| DNC / excluded cells listed | Yes (Chrome thrashed re-layout N=5000/10000; Safari thrashed re-layout N=10000) |
+| Cold/warm cache conditions recorded | Yes (5 accepted + 2 rejected Safari warm under AXV-767) |
+| Stage 1 dev/prod + DevTools inherited | Yes (not re-run) |
+| GC drift at N=10000 | Pretext first-render 0.00%; one chronological step-down flag on Firefox canvas re-layout (34→34→32); no strategy-gap overlap |
 
 ---
 

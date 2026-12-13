@@ -31,10 +31,10 @@ export type DriftCellLike = {
   samples?: number[];
 };
 
-/** Flag consecutive-run |Δ%| above this when the cell is above timer resolution. */
+/** Flag consecutive-run abs delta % above this when the cell is above timer resolution. */
 export const CONSECUTIVE_DRIFT_FLAG_PCT = 5;
 
-/** Classify a short p50 series across repeats. */
+/** Classify consecutive p50 values. */
 export type DriftPattern =
   | "stable"
   | "monotonic-increase"
@@ -71,8 +71,7 @@ export function halfSampleDrift(samples: number[]): {
 
 /**
  * Classify consecutive p50 values. "stable" when the span is under 2% of the
- * median (or under one absolute unit when the median is tiny). Empty input is
- * did-not-converge; a single value is n/a.
+ * median. Empty input is did-not-converge; a single value is n/a.
  */
 export function classifyDriftPattern(p50s: Array<number | null>): DriftPattern {
   const valid = p50s.filter((v): v is number => v !== null && Number.isFinite(v));
@@ -126,7 +125,10 @@ export function bulkDriftLogLines(cells: DriftCellLike[]): BulkDriftLogLine[] {
  * Tab-separated within-cell drift table for harness CLI output (AXV-527).
  * Covers every cell in the run (all four strategies when present).
  */
-export function formatBulkDriftLog(cells: DriftCellLike[], header = "=== bulk cell drift (within-cell (max-min)/p50) ==="): string {
+export function formatBulkDriftLog(
+  cells: DriftCellLike[],
+  header = "=== bulk cell drift (within-cell (max-min)/p50) ===",
+): string {
   const lines = bulkDriftLogLines(cells);
   const rows = [
     header,
@@ -151,35 +153,74 @@ export type ConsecutiveDriftRow = {
   strategy: string;
   scenario: string;
   paragraphCount: number;
-  /** Per-run p50 in ms, ordered by campaign repeat label when present. */
+  /** Repeat labels in chronological order (e.g. r3, r1, r2). */
+  repeatLabels: string[];
+  /** Per-run p50 in ms, chronological by page.startedAt. */
   p50s: Array<number | null>;
-  /** Δ% from run i-1 to run i. */
+  /** Delta % from run i-1 to run i in chronological order. */
   deltasPct: Array<number | null>;
   nSamples: number[];
   didNotConverge: boolean[];
   stopReasons: Array<string | null>;
   /** Stored within-cell drift per run. */
   withinCellDrift: Array<number | null>;
-  /** First-half vs second-half median Δ% per run (null when too few samples). */
+  /** First-half vs second-half median delta % per run (null when too few samples). */
   halfPct: Array<number | null>;
   pattern: DriftPattern;
-  /** True when any consecutive |Δ%| exceeds the flag threshold on an above-resolution cell. */
+  /** True when any consecutive abs delta % exceeds the flag threshold on an above-resolution cell. */
   flagged: boolean;
   flagReason?: string;
 };
 
 export type ConsecutiveDriftRunLike = {
+  runId?: string;
+  status?: string;
   host: { browser: { name: string } };
   page: {
     label?: string | null;
+    startedAt?: string;
     env: { timerPrecisionMs: number };
     cells: DriftCellLike[];
   };
 };
 
-function repeatIndex(label: string | null | undefined): number {
+/** Numeric `:rN` suffix from a page label, or +Infinity when absent. */
+export function repeatIndex(label: string | null | undefined): number {
   const match = label?.match(/:r(\d+)\b/);
   return match ? Number(match[1]) : Number.POSITIVE_INFINITY;
+}
+
+/** Display label `rN` from a page label, or `-` when absent. */
+export function repeatLabel(label: string | null | undefined): string {
+  const match = label?.match(/:r(\d+)\b/);
+  return match ? `r${match[1]}` : "-";
+}
+
+function startedAtMs(startedAt: string | null | undefined): number | null {
+  if (!startedAt) return null;
+  const ms = Date.parse(startedAt);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+/**
+ * Sort key for consecutive-run analysis: prefer page.startedAt ascending,
+ * then `:rN` label, then runId. Label order alone is not execution order
+ * (exp02-matrix-20261210 ran Chrome r3 before r1 before r2).
+ */
+export function compareRunsChronologically(
+  a: ConsecutiveDriftRunLike,
+  b: ConsecutiveDriftRunLike,
+): number {
+  const aMs = startedAtMs(a.page.startedAt);
+  const bMs = startedAtMs(b.page.startedAt);
+  if (aMs !== null && bMs !== null && aMs !== bMs) return aMs - bMs;
+  if (aMs !== null && bMs === null) return -1;
+  if (aMs === null && bMs !== null) return 1;
+
+  const byRepeat = repeatIndex(a.page.label) - repeatIndex(b.page.label);
+  if (byRepeat !== 0) return byRepeat;
+
+  return (a.runId ?? "").localeCompare(b.runId ?? "");
 }
 
 function cellParagraphCount(cell: DriftCellLike): number | null {
@@ -190,7 +231,8 @@ function cellParagraphCount(cell: DriftCellLike): number | null {
 
 /**
  * Consecutive-run p50 drift for one paragraph count across all strategies /
- * scenarios present in the campaign runs.
+ * scenarios present in the campaign runs. Order is chronological by
+ * `page.startedAt` (not by `:rN` label alone).
  */
 export function consecutiveRunDrift(
   runs: ConsecutiveDriftRunLike[],
@@ -210,7 +252,7 @@ export function consecutiveRunDrift(
     byBrowser.set(name, list);
   }
   for (const list of byBrowser.values()) {
-    list.sort((a, b) => repeatIndex(a.page.label) - repeatIndex(b.page.label));
+    list.sort(compareRunsChronologically);
   }
 
   const keys = new Set<string>();
@@ -249,7 +291,7 @@ export function consecutiveRunDrift(
         if (delta === null) continue;
         if (aboveResolution && Math.abs(delta) > flagPct) {
           flagged = true;
-          flagReason = `consecutive |Δ%| ${Math.abs(delta).toFixed(1)} exceeds ${flagPct}`;
+          flagReason = `consecutive abs delta % ${Math.abs(delta).toFixed(1)} exceeds ${flagPct}`;
           break;
         }
       }
@@ -261,6 +303,7 @@ export function consecutiveRunDrift(
         strategy: sample.strategy,
         scenario: sample.scenario ?? "unknown",
         paragraphCount,
+        repeatLabels: browserRuns.map((run) => repeatLabel(run.page.label)),
         p50s,
         deltasPct,
         nSamples: cells.map((c) => c?.nSamples ?? 0),
@@ -295,11 +338,10 @@ export type StrategyGapRow = {
 
 /**
  * Whether cross-run p50 span at a fixed N overlaps the gap between neighboring
- * strategies (publication blocker when true).
+ * strategies (publication blocker when true). Only strategies with at least
+ * one measured p50 participate.
  */
-export function strategyGapOverlaps(
-  rows: ConsecutiveDriftRow[],
-): StrategyGapRow[] {
+export function strategyGapOverlaps(rows: ConsecutiveDriftRow[]): StrategyGapRow[] {
   const out: StrategyGapRow[] = [];
   const byGroup = new Map<string, ConsecutiveDriftRow[]>();
   for (const row of rows) {
@@ -341,4 +383,140 @@ export function strategyGapOverlaps(
     }
   }
   return out;
+}
+
+/** Strategies present in a browser/scenario group that have no measured p50. */
+export function missingMeasuredStrategies(rows: ConsecutiveDriftRow[]): Array<{
+  browser: string;
+  scenario: string;
+  missing: string[];
+  measured: string[];
+}> {
+  const byGroup = new Map<string, ConsecutiveDriftRow[]>();
+  for (const row of rows) {
+    const id = `${row.browser}\0${row.scenario}`;
+    const list = byGroup.get(id) ?? [];
+    list.push(row);
+    byGroup.set(id, list);
+  }
+
+  const out: Array<{
+    browser: string;
+    scenario: string;
+    missing: string[];
+    measured: string[];
+  }> = [];
+  for (const group of byGroup.values()) {
+    const measured = group
+      .filter((r) => r.p50s.some((v) => v !== null))
+      .map((r) => r.strategy);
+    const missing = group
+      .filter((r) => r.p50s.every((v) => v === null))
+      .map((r) => r.strategy);
+    if (missing.length === 0) continue;
+    out.push({
+      browser: group[0]!.browser,
+      scenario: group[0]!.scenario,
+      missing,
+      measured,
+    });
+  }
+  return out;
+}
+
+export type DriftPublicationVerdict =
+  | {
+      kind: "cleared";
+      overlaps: number;
+      message: string;
+    }
+  | {
+      kind: "blocked";
+      overlaps: number;
+      message: string;
+    }
+  | {
+      kind: "insufficient";
+      reason:
+        | "rejected-only"
+        | "no-matching-cells"
+        | "insufficient-repeats";
+      message: string;
+    };
+
+export type DriftPublicationInput = {
+  /** All selected run records (accepted and/or rejected). */
+  selectedRuns: Array<{ status?: string; host: { browser: { name: string } } }>;
+  /** Runs actually analyzed for consecutive drift. */
+  analyzedRuns: Array<{ status?: string; host: { browser: { name: string } } }>;
+  paragraphCount: number;
+  rows: ConsecutiveDriftRow[];
+  gaps: StrategyGapRow[];
+};
+
+/**
+ * Gate publication-clearance wording for `pnpm results:drift`.
+ * Never reports "no publication blocker" without accepted runs, matching
+ * cells at `--n`, and at least two repeats per browser that contributes rows.
+ */
+export function driftPublicationVerdict(input: DriftPublicationInput): DriftPublicationVerdict {
+  const { selectedRuns, analyzedRuns, paragraphCount, rows, gaps } = input;
+
+  const selectedAccepted = selectedRuns.filter((r) => r.status === "accepted");
+  const selectedRejected = selectedRuns.filter((r) => r.status === "rejected");
+  const analyzedAllRejected =
+    analyzedRuns.length > 0 && analyzedRuns.every((r) => r.status === "rejected");
+
+  if (analyzedAllRejected || (selectedAccepted.length === 0 && selectedRejected.length > 0)) {
+    return {
+      kind: "insufficient",
+      reason: "rejected-only",
+      message:
+        `Diagnostic only: selection has ${selectedRejected.length} rejected run(s) and ` +
+        `no accepted runs. Rejected runs cannot clear publication checks.`,
+    };
+  }
+
+  if (rows.length === 0) {
+    return {
+      kind: "insufficient",
+      reason: "no-matching-cells",
+      message:
+        `Insufficient data: no cells match --n ${paragraphCount} in the analyzed runs. ` +
+        `Cannot evaluate strategy-gap overlap or clear publication checks.`,
+    };
+  }
+
+  const repeatsByBrowser = new Map<string, number>();
+  for (const run of analyzedRuns) {
+    const name = run.host.browser.name;
+    repeatsByBrowser.set(name, (repeatsByBrowser.get(name) ?? 0) + 1);
+  }
+  const browsersInRows = [...new Set(rows.map((r) => r.browser))];
+  const shortBrowsers = browsersInRows.filter((b) => (repeatsByBrowser.get(b) ?? 0) < 2);
+  if (shortBrowsers.length > 0) {
+    return {
+      kind: "insufficient",
+      reason: "insufficient-repeats",
+      message:
+        `Insufficient data: need at least 2 repeats per browser for cross-run drift ` +
+        `and strategy-gap checks. Short browsers: ${shortBrowsers
+          .map((b) => `${b} (${repeatsByBrowser.get(b) ?? 0})`)
+          .join(", ")}. Not a publication clearance.`,
+    };
+  }
+
+  const overlaps = gaps.filter((g) => g.overlaps).length;
+  if (overlaps > 0) {
+    return {
+      kind: "blocked",
+      overlaps,
+      message: `PUBLICATION BLOCKER: ${overlaps} strategy-gap overlap(s).`,
+    };
+  }
+  return {
+    kind: "cleared",
+    overlaps: 0,
+    message: "No strategy-gap overlaps (no publication blocker from cross-run span).",
+  };
 }

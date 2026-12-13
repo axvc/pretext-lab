@@ -644,85 +644,103 @@ Stage 1 three-engine and extension (incognito) findings remain background contex
 
 ### GC Drift Calibration (AXV-527)
 
-Focus: GC / consecutive-run drift at **N=10000**, all four strategies × both scenarios, on `exp02-matrix-20261210`. Within-cell drift `(max - min) / p50` is stored on every bulk cell and logged by the Mac harness after each run (`formatBulkDriftLog`). Campaign analysis: `pnpm results:drift --campaign exp02-matrix-20261210`.
+Focus: consecutive-run layout p50 drift at **N=10000**, all four strategies × both scenarios, on `exp02-matrix-20261210`. Within-cell drift `(max - min) / p50` is stored on every bulk cell and logged by the Mac harness after each run (`formatBulkDriftLog`). Campaign analysis: `pnpm results:drift --campaign exp02-matrix-20261210`.
+
+These figures describe observed timing stability across repeats and within a cell's sample stream. They are not direct GC event traces.
 
 **Acceptable thresholds used here:**
 
-- Consecutive-run flag: |Δ%| of layout p50 between repeats > **5%** on a cell whose median p50 is above the timer-resolution floor (`20 × timerPrecisionMs`).
-- Publication blocker: cross-run p50 span overlapping the gap between neighboring strategies at the same N/scenario.
+- Consecutive-run flag: abs delta % of layout p50 between chronological repeats > **5%** on a cell whose median p50 is above the timer-resolution floor (`20 × timerPrecisionMs`).
+- Publication blocker: cross-run p50 span overlapping the gap between neighboring **measured** strategies at the same N/scenario.
 
 #### Consecutive-run layout p50 at N=10000 (ms)
 
-Values are per-run p50 in repeat order r1 → r2 → r3.
+Order is chronological by `page.startedAt`, not by the `:rN` label alone. In `exp02-matrix-20261210` the label suffixes were not executed in numeric order:
 
-**Chrome 158.0.8127.108**
+| Browser | Chronological repeat order |
+|---------|----------------------------|
+| Chrome | r3 → r1 → r2 |
+| Firefox | r1 → r3 → r2 |
+| Safari | r2 → r1 → r3 |
 
-| Strategy | Scenario | p50 r1→r2→r3 | Δ% | Pattern | half-median Δ% |
-|----------|----------|--------------|----|---------|----------------|
-| dom-batched | first-render | 444.6 → 446.3 → 443.6 | +0.4, -0.6 | stable | ≈0 |
-| dom-batched | re-layout | 49.8 → 49.3 → 49.3 | -1.0, 0.0 | stable | ≈0 |
-| dom-thrashed | first-render | 492.3 → 492.0 → 488.7 | -0.1, -0.7 | stable | ≈0 |
+Values below are layout p50 in that chronological order. Half-median columns are first-half vs second-half sample medians from `halfSampleDrift` on the committed sample arrays.
+
+**Chrome 158.0.8127.108** (order r3 → r1 → r2)
+
+| Strategy | Scenario | p50 (ms) | delta % | Pattern | half-median delta % |
+|----------|----------|----------|---------|---------|---------------------|
+| dom-batched | first-render | 443.6 → 444.6 → 446.3 | +0.23, +0.38 | stable | -0.01, -0.13, -0.30 |
+| dom-batched | re-layout | 49.3 → 49.8 → 49.3 | +1.01, -1.00 | stable | 0.00, 0.00, +0.20 |
+| dom-thrashed | first-render | 488.7 → 492.25 → 492.0 | +0.73, -0.05 | stable | +0.26, +0.15, -0.02 |
 | dom-thrashed | re-layout | DNC (n=0, wall-cap) | - | did-not-converge | - |
-| canvas | first-render | 13.0 → 13.0 → 13.0 | 0, 0 | stable | ≈0 |
-| canvas | re-layout | 13.5 → 13.5 → 13.4 | 0, -0.7 | stable | ≈0 |
-| pretext | first-render | 4.0 → 4.0 → 4.0 | 0, 0 | stable | 0, 0, 0 |
-| pretext | re-layout | 2.8 → 2.7 → 2.8 | -3.6, +3.7 | jitter | 0, 0, 0 |
+| canvas | first-render | 13.0 → 13.0 → 13.0 | 0, 0 | stable | +1.55, +0.78, -1.53 |
+| canvas | re-layout | 13.4 → 13.5 → 13.5 | +0.75, 0 | stable | +0.75, -1.11, -0.37 |
+| pretext | first-render | 4.0 → 4.0 → 4.0 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| pretext | re-layout | 2.8 → 2.8 → 2.7 | 0, -3.57 | jitter | 0.00, 0.00, 0.00 |
 
-**Firefox 161.0.1**
+**Firefox 161.0.1** (order r1 → r3 → r2)
 
-| Strategy | Scenario | p50 r1→r2→r3 | Δ% | Pattern | half-median Δ% |
-|----------|----------|--------------|----|---------|----------------|
-| dom-batched | first-render | 525 → 533 → 529 | +1.5, -0.8 | stable | ≈0 |
-| dom-batched | re-layout | 63 → 62 → 62 | -1.6, 0 | stable | ≈0 |
-| dom-thrashed | first-render | 588 → 591 → 588 | +0.5, -0.5 | stable | ≈0 |
-| dom-thrashed | re-layout | 3635 → 3640 → 3647 (n=3, DNC wall-cap) | +0.1, +0.2 | stable | n too small |
-| canvas | first-render | 34 → 34 → 34 | 0, 0 | stable | ≈0 |
-| canvas | re-layout | 34 → 32 → 34 | **-5.9, +6.3** | jitter | 0, 0, 0 |
-| pretext | first-render | 5 → 5 → 5 | 0, 0 | stable | 0, 0, 0 |
-| pretext | re-layout | 3 → 4 → 4 | +33, 0 | jitter | timer quantization (below 20 ms floor) |
+| Strategy | Scenario | p50 (ms) | delta % | Pattern | half-median delta % |
+|----------|----------|----------|---------|---------|---------------------|
+| dom-batched | first-render | 525 → 529 → 533 | +0.76, +0.76 | stable | 0.00, +0.09, -0.09 |
+| dom-batched | re-layout | 63 → 62 → 62 | -1.59, 0 | stable | **-3.17**, 0.00, 0.00 |
+| dom-thrashed | first-render | 588 → 588 → 591 | 0, +0.51 | stable | 0.00, +0.34, +0.17 |
+| dom-thrashed | re-layout | 3635 → 3647 → 3640 (n=3, DNC wall-cap) | +0.33, -0.19 | stable | n too small |
+| canvas | first-render | 34 → 34 → 34 | 0, 0 | stable | **-2.94**, 0.00, 0.00 |
+| canvas | re-layout | 34 → 34 → 32 | 0, **-5.88** | jitter | 0.00, 0.00, 0.00 |
+| pretext | first-render | 5 → 5 → 5 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| pretext | re-layout | 3 → 4 → 4 | +33.33, 0 | jitter | +33.33, 0.00, -12.50 (below 20 ms floor) |
 
-**Safari 27.0.1**
+**Safari 27.0.1** (order r2 → r1 → r3)
 
-| Strategy | Scenario | p50 r1→r2→r3 | Δ% | Pattern | half-median Δ% |
-|----------|----------|--------------|----|---------|----------------|
-| dom-batched | first-render | 128 → 128 → 128 | 0, 0 | stable | 0 |
-| dom-batched | re-layout | 42 → 42 → 42 | 0, 0 | stable | 0 |
-| dom-thrashed | first-render | 257 → 255 → 255 | -0.8, 0 | stable | ≈0 |
+| Strategy | Scenario | p50 (ms) | delta % | Pattern | half-median delta % |
+|----------|----------|----------|---------|---------|---------------------|
+| dom-batched | first-render | 128 → 128 → 128 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| dom-batched | re-layout | 42 → 42 → 42 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| dom-thrashed | first-render | 255 → 257 → 255 | +0.78, -0.78 | stable | **+0.79**, -0.19, +0.20 |
 | dom-thrashed | re-layout | DNC (n=0, wall-cap) | - | did-not-converge | - |
-| canvas | first-render | 13 → 13 → 13 | 0, 0 | stable | 0 |
-| canvas | re-layout | 13 → 13 → 13 | 0, 0 | stable | 0 |
-| pretext | first-render | 6 → 6 → 6 | 0, 0 | stable | 0 |
-| pretext | re-layout | 4 → 4 → 4 | 0, 0 | stable | 0 |
+| canvas | first-render | 13 → 13 → 13 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| canvas | re-layout | 13 → 13 → 13 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| pretext | first-render | 6 → 6 → 6 | 0, 0 | stable | 0.00, 0.00, 0.00 |
+| pretext | re-layout | 4 → 4 → 4 | 0, 0 | stable | 0.00, 0.00, 0.00 |
 
 For Chrome `dom-thrashed` re-layout, the largest converged N in this campaign is **N=1000** (p50 ≈ 227-229 ms, n=100, not DNC). At N=5000/10000 Chrome never started timed samples (n=0).
 
 #### Intra-cell drift
 
-Stored within-cell drift `(max - min) / p50` is often large on fast Pretext/Canvas cells (order 0.5-1.2) because a 1 ms timer step on a 3-6 ms p50 widens min/max. That is range width, not a GC trend. First-half vs second-half medians on Pretext N=10000 are **0%** on Chrome and Safari for both scenarios; Firefox first-render is also 0%. DOM series half-medians stay within about ±0.3% at N=10000 when n is large enough to split.
+Stored within-cell drift `(max - min) / p50` is often large on fast Pretext/Canvas cells (order 0.5-1.2) because a 1 ms timer step on a 3-6 ms p50 widens min/max. That is range width, not a rising sample trend.
+
+`halfSampleDrift` on committed N=10000 samples (chronological repeat order):
+
+- Pretext **first-render**: **0.00%** on every Chrome / Firefox / Safari repeat.
+- Pretext **re-layout**: 0.00% on Chrome and Safari; Firefox shows timer-quantization swings (+33.33% / 0.00% / -12.50%) on a 3-4 ms cell below the 20 ms floor.
+- Notable non-zero half-medians elsewhere include Firefox `dom-batched` re-layout r1 **-3.17%**, Firefox `canvas` first-render r1 **-2.94%**, Safari `dom-thrashed` first-render r2 **+0.79%**, and Chrome `canvas` first-render **+1.55% / +0.78% / -1.53%**. Observed half-median range across N=10000 cells with enough samples (excluding below-resolution Pretext re-layout on Firefox): about **-3.17% to +1.55%**.
 
 #### Pretext vs Exp 01 (~0% drift)
 
 Exp 01 Condition 2 saw Pretext layout drift essentially zero across 10 consecutive runs while DOM/Canvas crept +1-2%. At Exp 02 N=10000, with N prepared handles live for the whole cell:
 
-- Pretext **first-render** consecutive-run Δ% is **0.00%** on Chrome, Firefox, and Safari (4.0 / 5.0 / 6.0 ms flat).
-- Pretext **re-layout** is flat on Safari; Chrome jitters 2.7-2.8 ms (±3.7%, under the 5% flag); Firefox 3→4 ms is a single 1 ms tick below the resolution floor used for flags.
-- Half-median trends do not show a rising GC slope for Pretext.
+- Pretext **first-render** consecutive-run delta % is **0.00%** on Chrome, Firefox, and Safari (4.0 / 5.0 / 6.0 ms flat in chronological order).
+- Pretext **re-layout** is flat on Safari; Chrome ends 2.8 → 2.7 ms (-3.57%, under the 5% flag); Firefox 3 → 4 ms is a single 1 ms tick below the resolution floor used for flags.
+- Half-median trends do not show a rising slope for Pretext first-render.
 
-Conclusion: the ~0% Pretext drift result from Exp 01 still holds for bulk first-render at N=10000 under live handles.
+Conclusion: the ~0% Pretext first-render stability from Exp 01 still holds for bulk at N=10000 under live handles.
 
 #### Strategy-gap overlap (publication blocker check)
 
-Cross-run p50 span vs neighboring strategy gaps at N=10000: **no overlaps** on any browser × scenario. Example (Chrome first-render): pretext→canvas gap 9.0 ms with spans 0+0; canvas→dom-batched gap 431.6 ms with spans 0+2.7; dom-batched→dom-thrashed gap 47.4 ms with spans 2.7+3.6. Drift does not eat the gaps.
+Cross-run p50 span vs neighboring **measured** strategy gaps at N=10000: **no overlaps**. Chrome and Safari re-layout omit `dom-thrashed` (DNC, n=0); gap comparisons cover only strategies with samples. Example (Chrome first-render): pretext→canvas gap 9.0 ms with spans 0+0; canvas→dom-batched gap 431.6 ms with spans 0+2.7; dom-batched→dom-thrashed gap 47.4 ms with spans 2.7+3.6.
+
+`pnpm results:drift` prints publication-clearance wording only for accepted campaigns with matching `--n` cells and at least two repeats per browser. Cold-cache mini-study defaults (`--n 10000` with only N=1000 cells, or `--n 1000` with one repeat per browser) report insufficient data instead.
 
 #### Flags
 
 | Cell | Flag | Severity |
 |------|------|----------|
-| Firefox `canvas-re-layout-n10000` | consecutive |Δ%| 5.9 then 6.3 (34→32→34 ms), pattern **jitter** | Investigation note only. Campaign CV for this cell is 2.83% (under ±15%). Not monotonic. Not a publication blocker. |
-| Chrome/Safari `dom-thrashed-re-layout-n10000` | did not converge (n=0, wall-cap) | Expected heavy cell; excluded from CV. Documented, not a drift failure. |
-| Firefox `pretext-re-layout-n10000` 3→4 ms | looks like +33% | Below timer-resolution floor; not flagged. |
+| Firefox `canvas-re-layout-n10000` | chronological order r1 → r3 → r2 is 34 → 34 → 32 ms (delta 0%, then abs delta % 5.9); pattern jitter (step down, not a rebound) | Investigation note only. Campaign CV for this cell is 2.83% (under ±15%). Not a publication blocker. |
+| Chrome/Safari `dom-thrashed-re-layout-n10000` | did not converge (n=0, wall-cap) | Expected heavy cell; excluded from CV. Gap checks skip it. |
+| Firefox `pretext-re-layout-n10000` 3 → 4 ms | looks like +33% | Below timer-resolution floor; not flagged. |
 
-**No publication-blocking GC drift flag.** No cell's cross-run drift overlaps a strategy gap. Harness logging: within-cell drift is written on each bulk cell JSON (`drift`) and printed after every Mac bulk run; campaign consecutive-run tables via `pnpm results:drift`.
+**No publication-blocking GC drift flag.** No measured cell's cross-run drift overlaps a strategy gap. Harness logging: within-cell drift is written on each bulk cell JSON (`drift`) and printed after every Mac bulk run; campaign consecutive-run tables via `pnpm results:drift`.
 
 ### Acceptance check (Stage 2)
 
@@ -732,7 +750,7 @@ Cross-run p50 span vs neighboring strategy gaps at N=10000: **no overlaps** on a
 | DNC / excluded cells listed | Yes (Chrome thrashed re-layout N=5000/10000; Safari thrashed re-layout N=10000) |
 | Cold/warm cache conditions recorded | Yes (5 accepted + 2 rejected Safari warm under AXV-767) |
 | Stage 1 dev/prod + DevTools inherited | Yes (not re-run) |
-| GC drift at N=10000 | Pretext first-render ~0%; one jitter flag on Firefox canvas re-layout; no strategy-gap overlap |
+| GC drift at N=10000 | Pretext first-render 0.00%; one chronological step-down flag on Firefox canvas re-layout (34→34→32); no strategy-gap overlap |
 
 ---
 

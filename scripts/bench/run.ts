@@ -36,6 +36,7 @@ import {
   launchBrowser,
   trackPid,
   type BrowserHandle,
+  type BrowserName,
   type DevtoolsProbe,
 } from "./browsers";
 import { createManifest, planCampaign, type Manifest } from "./campaign";
@@ -235,6 +236,71 @@ async function probeFont(browser: WebdriverIO.Browser): Promise<{
     BENCH_FONT,
     BENCH_FONT_SAMPLE,
   );
+}
+
+/**
+ * Close the current WebDriver session, launch a fresh one for the same browser,
+ * navigate to the bench page, and re-probe Inter. Used for Safari bulk end canary
+ * so WebContent state after Canvas pre-warm does not inflate end-canary p50 (AXV-767).
+ * Removes `previous` from `handles` before close so teardown does not double-close.
+ */
+async function relaunchBrowserForEndCanary(args: {
+  previous: BrowserHandle;
+  handles: BrowserHandle[];
+  browserName: BrowserName;
+  headless: boolean;
+  chromedriver?: string;
+  geckodriver?: string;
+  deadlineMs: number;
+  pageUrl: string;
+}): Promise<BrowserHandle> {
+  const {
+    previous,
+    handles,
+    browserName,
+    headless,
+    chromedriver,
+    geckodriver,
+    deadlineMs,
+    pageUrl,
+  } = args;
+  const idx = handles.indexOf(previous);
+  if (idx >= 0) handles.splice(idx, 1);
+
+  const totalStart = Date.now();
+  const closeStart = Date.now();
+  await previous.close();
+  const closeMs = Date.now() - closeStart;
+
+  const launchStart = Date.now();
+  const next = await launchBrowser(browserName, {
+    headless,
+    chromedriver,
+    geckodriver,
+    windowSize: { width: 1280, height: 900 },
+    connectionRetryTimeout: deadlineMs,
+  });
+  const launchMs = Date.now() - launchStart;
+  handles.push(next);
+
+  const navigateStart = Date.now();
+  await next.browser.url(pageUrl);
+  await waitForBenchApi(next.browser, 30_000);
+  await next.browser.setTimeout({ script: deadlineMs });
+  const font = await probeFont(next.browser);
+  if (!font.resolved) {
+    throw new Error(
+      `font-unresolved after Safari relaunch before end canary ` +
+        `(widths=${JSON.stringify(font.widths)})`,
+    );
+  }
+  const navigateFontMs = Date.now() - navigateStart;
+  const totalMs = Date.now() - totalStart;
+  console.log(
+    `safari end-canary relaunch: close_ms=${closeMs} launch_ms=${launchMs} ` +
+      `navigate_font_ms=${navigateFontMs} total_ms=${totalMs}`,
+  );
+  return next;
 }
 
 async function runPage(
@@ -898,6 +964,8 @@ Cache mode (bulk only):
             const budgetWarnings: string[] = [];
             /** Bulk canary p50 is already a batch wall; Exp 01 multiplies p50 × batchSize. */
             let canaryBatchWallMs: number | null = null;
+            /** Safari bulk only: end canary ran after a fresh WebDriver session (AXV-767). */
+            let endCanaryFreshSession = false;
 
             if (mode === "bulk") {
               const canaryN = Math.min(...paragraphCounts);
@@ -932,8 +1000,25 @@ Cache mode (bulk only):
 
               // AXV-764 / AXV-767: start canary, main, and end canary each get a
               // fresh page so drift measures the machine and estimate/timed cells
-              // do not inherit canary page state.
+              // do not inherit canary page state. Safari bulk also relaunches a
+              // fresh WebDriver session before the end canary (AXV-767).
               let settledCanaryBatchSize = canaryOpts.canaryBatchSize;
+              const safariRelaunchBeforeEnd =
+                slot.browser === "safari"
+                  ? async () => {
+                      handle = await relaunchBrowserForEndCanary({
+                        previous: handle!,
+                        handles,
+                        browserName: slot.browser,
+                        headless,
+                        chromedriver: values.chromedriver ?? preflight.drivers.chrome?.path,
+                        geckodriver: values.geckodriver ?? preflight.drivers.firefox?.path,
+                        deadlineMs,
+                        pageUrl,
+                      });
+                      endCanaryFreshSession = true;
+                    }
+                  : undefined;
               const bookends = await runBulkCanaryBookends({
                 openFresh: async () => {
                   const freshFont = await openFreshBenchPage(handle!.browser, pageUrl, {
@@ -947,6 +1032,9 @@ Cache mode (bulk only):
                     );
                   }
                 },
+                ...(safariRelaunchBeforeEnd
+                  ? { relaunchBeforeEnd: safariRelaunchBeforeEnd }
+                  : {}),
                 runStartCanary: async () => {
                   const canaryStart = await runBulkCanaryPage(handle!.browser, canaryOpts);
                   settledCanaryBatchSize = canaryStart.canaryBatchSize;
@@ -1133,6 +1221,9 @@ Cache mode (bulk only):
               `allowTruncation=${allowTruncation}`,
               ...budgetWarnings.map((w) => `budget:${w}`),
             ];
+            if (endCanaryFreshSession) {
+              notesParts.push("endCanary=fresh-session");
+            }
 
             if (beforeGate.status === "failed") {
               const stamp = new Date().toISOString().replace(/[-:]/g, "").replace(/\.\d+Z$/, "Z");

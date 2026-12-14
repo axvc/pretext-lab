@@ -5,6 +5,9 @@
  * measures the machine, not leftover DOM / GC pressure from the matrix.
  * Main work also gets a fresh page after the start canary so budget estimate
  * and timed cells do not inherit canary page state (AXV-767 hang fix).
+ *
+ * Safari warm bulk can optionally relaunch a fresh WebDriver session before
+ * the end canary instead of only opening a fresh page (AXV-767 end drift).
  */
 
 export type BulkCanaryBookendPhase =
@@ -13,19 +16,24 @@ export type BulkCanaryBookendPhase =
   | "fresh-before-main"
   | "main"
   | "fresh-before-end"
+  | "relaunch-before-end"
   | "canary-end";
 
 /**
  * Ordered phases for one bulk slot's canary bookends.
- * Start canary, main, and end canary are each preceded by a fresh-page prep.
+ * Start canary, main, and end canary are each preceded by a prep step.
+ * When `relaunchBeforeEnd` is true, the end prep is a full session relaunch
+ * instead of a fresh-page navigation.
  */
-export function bulkCanaryBookendPhases(): readonly BulkCanaryBookendPhase[] {
+export function bulkCanaryBookendPhases(opts?: {
+  relaunchBeforeEnd?: boolean;
+}): readonly BulkCanaryBookendPhase[] {
   return [
     "fresh-before-start",
     "canary-start",
     "fresh-before-main",
     "main",
-    "fresh-before-end",
+    opts?.relaunchBeforeEnd ? "relaunch-before-end" : "fresh-before-end",
     "canary-end",
   ] as const;
 }
@@ -57,12 +65,15 @@ export async function openFreshBenchPage<TBrowser extends FreshBenchPageBrowser,
 /**
  * Run bulk work between identical fresh-page canary bookends.
  * Callers supply the real WebDriver / canary / main operations.
+ * When `relaunchBeforeEnd` is set, it replaces `openFresh` before the end canary
+ * (Safari warm bulk: fresh WebDriver session to clear WebContent end-canary drift).
  */
 export async function runBulkCanaryBookends<TStart, TPage, TEnd>(ops: {
   openFresh: () => Promise<void>;
   runStartCanary: () => Promise<TStart>;
   runMain: () => Promise<TPage>;
   runEndCanary: () => Promise<TEnd>;
+  relaunchBeforeEnd?: () => Promise<void>;
 }): Promise<{ start: TStart; page: TPage; end: TEnd }> {
   await ops.openFresh();
   const start = await ops.runStartCanary();
@@ -70,7 +81,11 @@ export async function runBulkCanaryBookends<TStart, TPage, TEnd>(ops: {
   // where estimateBulkBudgets awaits forever (AXV-767 Safari hang).
   await ops.openFresh();
   const page = await ops.runMain();
-  await ops.openFresh();
+  if (ops.relaunchBeforeEnd) {
+    await ops.relaunchBeforeEnd();
+  } else {
+    await ops.openFresh();
+  }
   const end = await ops.runEndCanary();
   return { start, page, end };
 }

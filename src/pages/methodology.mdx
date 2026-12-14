@@ -178,7 +178,7 @@ export type BulkStrategy = {
 ```
 
 `texts.length` is N. `scenario` selects first-render vs re-layout
-attach behaviour. `wordWidths` is only for warm Canvas map reuse.
+attach behavior. `wordWidths` is only for warm Canvas map reuse.
 
 ### Two DOM modes: batched and thrashed
 
@@ -200,14 +200,14 @@ Both are honest:
 - Thrashed is what happens when each paragraph is measured in isolation
   (style write, then forced read).
 
-One mode is not enough. Batched alone understates the cost of naïve
+One mode is not enough. Batched alone understates the cost of naive
 per-paragraph measurement. Thrashed alone overstates the cost of a
 well-batched page. Published Exp 02 tables keep both series.
 
 ### Fixtures and caches
 
 Paragraphs come from `bulkFixture` in `src/lib/bench/text-fixtures.ts`.
-Two fixture modes matter for cache behaviour:
+Two fixture modes matter for cache behavior:
 
 - **distinct** (`identical: false`, the matrix default): N different
   paragraphs from a seeded generator (default mean 500 characters,
@@ -215,7 +215,7 @@ Two fixture modes matter for cache behaviour:
   `bulk-distinct@N@seed`.
 - **identical** (`identical: true`): N references to one paragraph of
   exactly `meanChars`. This is the control that reproduces the old
-  high-repeat cache artefact on purpose.
+  high-repeat cache artifact on purpose.
 
 Cache state is recorded as `cacheState: "cold" | "warm"`:
 
@@ -249,7 +249,7 @@ a target n from estimated pass cost and budget:
 |------|----------|--------------------|
 | deep | ≥500 | p50, p95, p99 |
 | shallow | ≥100 | p50, p95 |
-| capped | `floor(budget / (passMs × 1.05))` | whatever the policy allows for that n |
+| capped | `floor(budget / (passMs × 1.05))` | p50; p95 only if n ≥ 100 and the cell is not truncated; p99 only if n ≥ 500 and not truncated (same `reportable` rule as other tiers); otherwise p50 only |
 
 Publication rules (`PERCENTILE_POLICY` in `src/lib/results/policy.ts`):
 

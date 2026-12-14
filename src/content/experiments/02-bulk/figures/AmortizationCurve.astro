@@ -309,7 +309,9 @@ const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
       Campaign {EXP02_CAMPAIGN_ID}: median of {EXP02_RUNS_PER_BROWSER} accepted runs per
       browser on a real consumer Mac mini M4. First-render amortized cost is (prepareMs +
       p50) / N, shown in microseconds. Values are computed from committed records in
-      results/runs/02-bulk-harness at build time.
+      results/runs/02-bulk-harness at build time. Chrome dom-batched at N = 10000 is a
+      capped cell (n = 67, timed budget, p50 only). Dataset is warm-cache leave-alone
+      across the N-sweep; see the article cold/warm table for cache attribution.
     </p>
     {
       figureNotes.length > 0 && (

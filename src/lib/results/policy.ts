@@ -1,7 +1,6 @@
 /**
  * Publication and acceptance thresholds. One place, so a policy change is one diff.
- * PROVISIONAL: p95/p99 minimums follow the design-doc proposal and are not yet approved
- * (AXV-526 says "hundreds of passes for p99, about 30 passes for p50/p95"). The maintainer decides.
+ * p95 when n >= 100, p99 when n >= 500. Truncated cells publish p50 only.
  */
 export const PERCENTILE_POLICY = { p95MinN: 100, p99MinN: 500 } as const;
 /** Canary cell p50 may move at most this much between session start and end. */

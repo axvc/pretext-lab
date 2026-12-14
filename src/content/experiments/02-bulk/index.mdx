@@ -12,9 +12,6 @@ import AmortizationCurve from "./figures/AmortizationCurve.astro";
 import CrossoverPoint from "./figures/CrossoverPoint.astro";
 import FirstRenderVsRelayout from "./figures/FirstRenderVsRelayout.astro";
 
-{/* TODO(series-disclaimer): text pending from author */}
-{/* TODO(article-1-oneliner): exact Experiment 01 pointer wording pending from author */}
-
 ## Hypothesis
 
 Hypothesis stated before the runs:
@@ -23,16 +20,16 @@ Pretext carries a fixed preparation cost (`prepare`) that is amortized over N
 paragraphs. Past a breakeven N, its per-paragraph cost drops below DOM and
 Canvas.
 
-The measured result is reported under Headline finding. It does not hold against
-Canvas. This experiment does not claim Pretext replaces browser reflow.
+Headline finding reports the measured result. The Canvas half of that hypothesis
+failed on this matrix. This experiment measures layout cost on one machine.
 
-{/* TODO(article-1-oneliner): text pending from author */}
-[Experiment 01](/experiments/01-single-measurement) timed one library call on
-one text. This experiment times N paragraphs in one pass.
-
-The question is practical: when does Pretext's prepare cost stop dominating the
-first-render total, and where does that total sit relative to DOM and Canvas on
-a real consumer Mac mini M4.
+The first post in this series was about timers, cold starts and DevTools
+overhead, and most of it ended up being about how I was measuring.
+[Experiment 01](/experiments/01-single-measurement) timed one call on one text.
+In [the write-up](https://azverev.com/notes/what-i-learned-measuring-pretext-js)
+I went through the places where my own numbers were wrong. This time I measured
+Pretext.js over many paragraphs, and the hypothesis I wrote down before the runs
+held only in part.
 
 ## What is new compared with Experiment 01
 
@@ -46,7 +43,7 @@ first-render and re-layout (untimed establish at 600px, then timed measure at
 
 There are four series: `pretext`, `canvas`, `dom-batched` (one width write, then
 N height reads), and `dom-thrashed` (write width and read height per paragraph).
-Both DOM modes are kept because a single DOM number would hide which layout
+Both DOM modes stay in the figures. A single DOM number would hide which layout
 pattern was timed.
 
 ### Fixtures and what "warm" means here
@@ -60,9 +57,9 @@ N = 1000. Those are two different senses of "warm."
 
 Experiment 01's lorem fixture repeated 19 word types over 79,000 tokens (repeat
 rate 99.98%). The generated bulk fixture at N = 1000 has 8,837 types over 73,259
-tokens (repeat rate 87.94%). That is why Exp 02 does not reuse the Exp 01
-fixture as N copies of one paragraph. These figures are token statistics only;
-identical-mode timing was not measured in the committed campaigns.
+tokens (repeat rate 87.94%). Exp 02 uses that generated fixture. The numbers
+above are token statistics. The committed campaigns did not measure
+identical-mode timing.
 
 ### Sampling depth and truncated cells
 
@@ -85,9 +82,9 @@ and stays at or below thrashed DOM across the measured range. On re-layout after
 one width change, Pretext layout p50 stays below both DOM modes wherever both
 have samples.
 
-The pre-registered hypothesis does not hold against Canvas: at N = 10000,
-Canvas first-render total is lower than Pretext in all three browsers
-(Chrome 142.5 vs 157.3 ms, Firefox 145 vs 280 ms, Safari 137 vs 152 ms).
+At N = 10000, Canvas first-render total is lower than Pretext in all three
+browsers (Chrome 142.5 vs 157.3 ms, Firefox 145 vs 280 ms, Safari 137 vs
+152 ms). That contradicts the Canvas half of the pre-registered hypothesis.
 
 | Browser | vs `dom-batched` | vs `dom-thrashed` |
 | -- | -- | -- |
@@ -98,8 +95,8 @@ Canvas first-render total is lower than Pretext in all three browsers
 ## Amortization
 
 First-render amortized cost per paragraph falls with N for every series. Pretext
-falls steeply while prepare is spread across more paragraphs; DOM levels off
-earlier. Five measured points do not support calling the shape a sigmoid.
+falls steeply while prepare is spread across more paragraphs. DOM levels off
+earlier. Five measured points are too few to call the shape a sigmoid.
 
 From N = 10 to N = 10000 (first-render, µs per paragraph): Pretext goes 160 to
 15.7 in Chrome, 600 to 28.0 in Firefox, and 100 to 15.2 in Safari. Batched DOM
@@ -108,28 +105,28 @@ At N = 10000, Canvas sits at 14.3 / 14.5 / 13.7 µs per paragraph (Chrome /
 Firefox / Safari).
 
 Firefox and Safari expose a 1 ms timer, so the N = 10 and N = 100 points are
-quantized. Because of that quantization, slope comparisons use only N ≥ 1000.
-At N = 10000, batched DOM over Pretext is about 3.1× in Chrome (484.8 / 157.3),
-about 2.1× in Firefox (597 / 280), and about 1.1× in Safari (170 / 152). Chrome
-batched first-render at N = 10000 is a capped cell (n = 67, timed budget, p50
-only).
+quantized. Slope comparisons therefore use only N ≥ 1000. At N = 10000, batched
+DOM over Pretext is about 3.1× in Chrome (484.8 / 157.3), about 2.1× in Firefox
+(597 / 280), and about 1.1× in Safari (170 / 152). Chrome batched first-render
+at N = 10000 is a capped cell (n = 67, timed budget, p50 only).
 
 <AmortizationCurve />
 
 ## Crossover
 
-The next figure plots total first-render time against N and marks where Pretext
-drops below each DOM mode inside the measured grid. Batched and thrashed are
-separate claims. Crossing ranges use the measured N grid; the figure callouts
-and caption add log-linear interpolations on that five-point grid.
+Total first-render time against N, with marks where Pretext drops below each DOM
+mode inside the measured grid. Batched and thrashed are separate series.
+Crossing ranges use the measured N values. The figure callouts and caption add
+log-linear interpolations on that five-point grid.
 
 Safari versus thrashed never crosses: the series are tied at N = 100 and
 N = 1000 (6 vs 6 ms and 34 vs 34 ms), then Pretext is lower at N = 5000
-(82 vs 149 ms). Against Canvas, Chrome Pretext is lower through N = 5000
-(82.8 vs 95.4 ms) and Canvas is lower at N = 10000 (142.5 vs 157.3 ms). Firefox
-Canvas is lower from N = 1000 (48 vs 54 ms). Safari Canvas is lower at N = 100,
-1000, and 10000. Where no crossing exists in range, the figure says so and does
-not extrapolate.
+(82 vs 149 ms). Chrome Pretext is lower than Canvas through N = 5000
+(82.8 vs 95.4 ms). Safari Pretext is lower than Canvas at N = 5000
+(82 vs 97 ms). At N = 10000 Canvas is lower in all three browsers
+(Chrome 142.5 vs 157.3 ms, Firefox 145 vs 280 ms, Safari 137 vs 152 ms).
+Firefox Canvas is lower from N = 1000 (48 vs 54 ms). Safari Canvas is also
+lower at N = 100 and N = 1000. The figure stops at the measured grid.
 
 <CrossoverPoint />
 
@@ -153,26 +150,26 @@ ratios there are coarse.
 
 Thrashing DOM re-layout grows roughly with N². Chrome hits about 227 ms at
 N = 1000. At N = 5000 and N = 10000 the Chrome cells collect no timed samples
-before the 60 s wall cap (Safari also has n = 0 at N = 10000). The figure shows
-gaps there, not zeros. Harness estimate pass times on those empty Chrome cells
-are about 6.8 s at N = 5000 and about 29 s at N = 10000; those are not layout
-p50 values.
+before the 60 s wall cap (Safari also has n = 0 at N = 10000). Those cells are
+gaps on the figure. Harness estimate pass times on the empty Chrome cells are
+about 6.8 s at N = 5000 and about 29 s at N = 10000. Those times are estimate
+pass durations.
 
 <FirstRenderVsRelayout />
 
 ## How much of this is the cache
 
 The matrix runs on one page, so later cells inherit warmth. The cold/warm study
-asks how much of the first-render lead is cache and how much is the algorithm.
-It uses N = 1000 only, seed 20261213, and one run per browser and condition
-(Safari warm: two accepted runs). Cold clears Pretext's cache, uses a new Map
-for Canvas, and a fresh page for DOM. Warm uses an explicit untimed pre-warm.
-Each condition was run once, so there is no campaign CV and no tail percentiles.
+measures first-render total at N = 1000 with seed 20261213, one run per browser
+and condition (Safari warm: two accepted runs). Cold clears Pretext's cache,
+uses a new Map for Canvas, and a fresh page for DOM. Warm uses an explicit
+untimed pre-warm. Each condition was run once, so there is no campaign CV and
+no tail percentiles.
 
 Seed and production build also differ from the matrix (matrix seed 526; cold and
 Chrome/Firefox warm on build `c38ff7f`; Safari warm on `6aeb4b2`). Chrome cold
-used 158.0.8127.108 and Chrome warm used 158.0.8127.109. The two campaigns are
-bracketing evidence, not one dataset.
+used 158.0.8127.108 and Chrome warm used 158.0.8127.109. The two campaigns
+bracket the matrix. They are separate datasets.
 
 | Browser | pretext (cold to warm) | canvas (cold to warm) | dom-batched (cold to warm) |
 | -- | -- | -- | -- |
@@ -183,27 +180,30 @@ bracketing evidence, not one dataset.
 First-render totals, ms, at N = 1000. Safari warm is the median of two accepted
 runs (canary drift +4.05% and +1.08%).
 
-Pretext prepare carries the change (Chrome 40.9 to 18.5 ms, Firefox 72 to 28 ms,
-Safari 123 to 19.5 ms). Batched DOM barely moves. In Firefox the first-render
-winner flips: Pretext is 13 ms slower than batched DOM cold and 27 ms faster
-warm. In Safari, batched DOM stays ahead of Pretext even warm (15 vs 21 ms).
-Chrome re-layout p50 is 0.6 ms cold and 0.7 ms warm for Pretext; batched DOM is
-4.6 ms in both.
-
+In Chrome, Pretext falls from 41.5 to 19.2 ms and Canvas from 38.1 to 10.0 ms,
+while batched DOM stays at 49.2 ms. Pretext prepare moves from 40.9 to 18.5 ms.
 Of Chrome's 30.0 ms warm lead over batched DOM, 7.7 ms exists cold and about
-22.3 ms (about 74%) arrives with the warm cache. That split rests on one run
-per condition.
+22.3 ms (about 74%) arrives with the warm cache. Chrome re-layout p50 is 0.6 ms
+cold and 0.7 ms warm for Pretext; batched DOM is 4.6 ms in both.
+
+In Firefox, Pretext falls from 73 to 30 ms and Canvas from 30 to 14 ms. Batched
+DOM moves from 60 to 57 ms. Pretext prepare moves from 72 to 28 ms. Cold,
+Pretext is 13 ms slower than batched DOM. Warm, Pretext is 27 ms faster.
+
+In Safari, Pretext falls from 125 to 21 ms and Canvas from 58 to 7 ms. Batched
+DOM moves from 16 to 15 ms. Pretext prepare moves from 123 to 19.5 ms. Batched
+DOM stays ahead of Pretext after warm-up (15 vs 21 ms).
 
 With the explicit pre-warm, Canvas first-render is lower than Pretext in all
 three browsers at N = 1000 (Chrome 10.0 vs 19.2, Firefox 14 vs 30, Safari 7 vs
 21 ms). In the matrix, Chrome Pretext was still lower than Canvas at N = 1000
-(31.7 vs 46.0 ms). Matrix warmth is partial: matrix Pretext totals
-(31.7 / 54 / 34 ms) sit between the cold and warm study values.
+(31.7 vs 46.0 ms). Matrix Pretext totals (31.7 / 54 / 34 ms) sit between the
+cold and warm study values.
 
 Experiment 01's published addendum records a Chrome first-call spike of about
-7.9 ms at 10 characters in May 2026. The same root cause is plausible here
-(cold `measureText` and segment-width priming in `prepare()`), but it is not
-proven by this study.
+7.9 ms at 10 characters in May 2026. Cold `measureText` and segment-width
+priming in `prepare()` are a plausible shared cause. That link stays unproven
+here.
 
 ## What this does not show
 
@@ -212,10 +212,7 @@ These numbers come from one machine, one OS build, and one matrix day
 browsers: Chrome 158.0.8127.108, Firefox 161.0.1, Safari 27.0.1, Pretext 1.0.0.
 Safari warm end canaries use a fresh WebDriver session (`endCanary=fresh-session`).
 
-Truncated and non-converged cells publish p50 only. Notable cases: Chrome
-`dom-batched` first-render N = 10000 (n = 67, timed budget), Chrome
-`dom-batched` re-layout N = 10000 (n about 446 to 450, wall cap), and Firefox
-`dom-thrashed` first-render N = 10000 in 1 of 3 runs.
+Truncated and non-converged cells publish p50 only:
 
 | Cell | What happened |
 | -- | -- |
@@ -225,14 +222,17 @@ Truncated and non-converged cells publish p50 only. Notable cases: Chrome
 | Safari `dom-thrashed` re-layout N = 10000 | n = 0, wall cap during estimate |
 | Firefox `dom-thrashed` first-render N = 10000 | didNotConverge on 1 of 3 runs |
 
-Firefox and Safari use a 1 ms timer; Chrome is about 0.1 ms. Memory, paint, GPU,
+Firefox and Safari use a 1 ms timer. Chrome is about 0.1 ms. Memory, paint, GPU,
 mobile, and other fonts or scripts are out of scope (see
 [methodology](/methodology#out-of-scope-for-now)).
 
-Canvas here means cached word widths plus greedy wrap. It is not a layout engine
-and ignores bidi, hyphenation, and shaping.
+Canvas here means cached word widths plus greedy wrap. It ignores bidi,
+hyphenation, and shaping.
 
-{/* TODO(series-disclaimer): text pending from author */}
+This is one experiment in a series, run on one machine with one set of fixtures
+and browser versions. I'm still learning how to do this kind of measurement
+properly. If something here looks wrong, the data and the harness are public.
+If a later experiment contradicts this one, I'll write that up.
 
 Raw records live under `results/runs/02-bulk-harness/` for campaigns
 `exp02-matrix-20261210`, `exp02-cache-cold-20261213`, `exp02-cache-warm-20261213`,

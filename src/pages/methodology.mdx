@@ -6,11 +6,17 @@ description: How experiments in this lab are run, measured, and reported.
 
 # Methodology
 
-This page documents how Experiment 01 was run. The test machine was a Mac mini (2024) with an Apple M4 chip and 16 GB of memory, running:
+This page documents how Experiment 01 and [Experiment 02](/experiments/02-bulk)
+were run. The test machine for Experiment 01 was a Mac mini (2024) with an
+Apple M4 chip and 16 GB of memory, running:
 - macOS Tahoe 26.3
 - Chrome 148.0.7778.97 (arm64 native)
 - Firefox 150.0.1
 - Safari (system, build current at the time of measurement)
+
+Experiment 02 publishable runs used a real consumer Mac mini M4 on a later
+OS and browser set; those versions are recorded in each run JSON and in
+`notes/calibration.md` Stage 2.
 
 Runs are performed with no other foreground applications open beyond
 the benchmark page itself.
@@ -53,6 +59,11 @@ samples `n` for every cell. Experiment 01 does not, and its sample counts are
 estimated in the calibration notes. Per-experiment overrides are documented at
 the top of each experiment page.
 
+Experiment 02 does **not** use this batched-timing trick. One bulk sample is
+already a full pass over N paragraphs and typically takes milliseconds, so
+timer resolution no longer limits precision. Bulk cells use `batchSize: 1`
+(see [Bulk measurement](#bulk-measurement)).
+
 ## What gets reported
 
 Each measurement reports three percentiles: **p50** (median), **p95**,
@@ -67,6 +78,10 @@ Cross-browser benchmarks always report **three columns**: Chrome
 (Blink), Firefox (Gecko), Safari (WebKit), never an average. Browser
 engines have different cost models. Averaging across them produces
 numbers that describe no real browser.
+
+Experiment 02 keeps the same percentile names, but a bulk sample is one
+pass (not a 1000-call batch mean), and p95 / p99 are stored only when the
+sample count earns them. See [Bulk measurement](#bulk-measurement).
 
 ## Benchmark font
 
@@ -108,13 +123,185 @@ vs. a regular profile was within ±2%. With heavier extension loads this
 could differ; if a measurement looks suspicious, an incognito re-run is
 the first sanity check.
 
+## Bulk measurement
+
+[Experiment 02](/experiments/02-bulk) measures amortization: the cost of
+laying out N paragraphs in one pass, not the cost of a single library
+call. This section defines the terms used in those numbers. It describes
+what the bulk harness and runner on `main` actually do.
+
+### What a bulk operation is
+
+A bulk sample is **one pass over N paragraphs**. The strategy prepares
+once for the whole text list, then each timed sample calls `measureAll`
+once. That single call lays out every prepared paragraph at a given
+width and returns the heights in order. `batchSize` is 1: one sample
+equals one pass, not a batch of many independent calls as in Experiment
+01.
+
+N is the paragraph count for that cell (the matrix uses 10, 100, 1000,
+5000, and 10000). The scenario is either `first-render` or `re-layout`:
+
+- **first-render**: measure attach / layout cost as if the content is
+  entering the page (DOM attaches and detaches per sample; Canvas and
+  Pretext measure from prepared handles).
+- **re-layout**: after an untimed establish at 600px, timed samples
+  change width to 480px and read again while content stays attached
+  (DOM) or reuse the prepared state (Canvas / Pretext).
+
+```ts
+export type BulkScenario = "first-render" | "re-layout";
+
+export type BulkPreparedMeasurer = {
+  /** Wall time of prepareForTexts (ms). Reported as prepareMs / setupMs. */
+  prepareMs: number;
+  /**
+   * Lay out every prepared paragraph at `widthPx` and return heights in order.
+   * One call is one bulk sample (batchSize: 1).
+   */
+  measureAll: (widthPx: number) => number[];
+  teardown?: () => void;
+};
+
+export type BulkPrepareOpts = PrepareOpts & {
+  scenario?: BulkScenario;
+  wordWidths?: Map<string, number>;
+};
+
+export type BulkStrategy = {
+  name: BulkStrategyName;
+  prepareForTexts: (
+    texts: string[],
+    opts?: BulkPrepareOpts,
+  ) => Promise<BulkPreparedMeasurer>;
+};
+```
+
+`texts.length` is N. `scenario` selects first-render vs re-layout
+attach behaviour. `wordWidths` is only for warm Canvas map reuse.
+
+### Two DOM modes: batched and thrashed
+
+Bulk DOM is split into two strategies because a single DOM number would
+hide which layout pattern was timed.
+
+**`dom-batched`** puts all N paragraph nodes in one container. Child
+widths are set to `100%` during prepare. Each sample writes the
+container width once, then reads every `offsetHeight`, so the browser
+can do one layout pass for the whole set.
+
+**`dom-thrashed`** forces N synchronous layouts: for each paragraph it
+writes that node's width, then immediately reads its `offsetHeight`.
+
+Both are honest:
+
+- Batched is what a careful app does when it can share one width write
+  and one layout for many paragraphs.
+- Thrashed is what happens when each paragraph is measured in isolation
+  (style write, then forced read).
+
+One mode is not enough. Batched alone understates the cost of naïve
+per-paragraph measurement. Thrashed alone overstates the cost of a
+well-batched page. Published Exp 02 tables keep both series.
+
+### Fixtures and caches
+
+Paragraphs come from `bulkFixture` in `src/lib/bench/text-fixtures.ts`.
+Two fixture modes matter for cache behaviour:
+
+- **distinct** (`identical: false`, the matrix default): N different
+  paragraphs from a seeded generator (default mean 500 characters,
+  spread ±150, punctuation on). Fixture ids look like
+  `bulk-distinct@N@seed`.
+- **identical** (`identical: true`): N references to one paragraph of
+  exactly `meanChars`. This is the control that reproduces the old
+  high-repeat cache artefact on purpose.
+
+Cache state is recorded as `cacheState: "cold" | "warm"`:
+
+| Mode | Pretext | Canvas | DOM |
+|------|---------|--------|-----|
+| cold | `clearCache()` before timed prepare | new empty `Map` per prepare | no warming pass; Mac runner uses a fresh page before main work |
+| warm | untimed prepare + teardown before timed prepare (no `clearCache`) | untimed prepare into a session `Map`, then timed prepare reuses it | untimed prepare + `measureAll(600)` + teardown |
+
+That warm path is `preWarmBulkStrategy` in the bulk session. It runs
+outside `prepareMs` and outside timed samples so a lone cell on a fresh
+page is actually warm. The main matrix campaign
+(`exp02-matrix-20261210`) is labeled `cacheState: "warm"` with
+leave-alone warmth across an N-sweep on one page (later cells inherit
+earlier Pretext / DOM warmth). The cold/warm mini-study uses the
+explicit pre-warm path above at a single N.
+
+Pretext and Canvas expose caches the harness can control
+(`clearCache` / a fresh or reused word-width `Map`). DOM relies on
+engine-internal font and layout caches that this lab cannot reset. Cold
+DOM means "no warming pass on a fresh page," not "engine caches
+flushed."
+
+### Why percentile depth differs
+
+Because `batchSize` is 1, sample count is the number of full N-paragraph
+passes. Larger N makes each pass slower, so fewer samples fit the timed
+budget. The planner (`planBulkSampling` / `chooseBulkSamplingTier`) picks
+a target n from estimated pass cost and budget:
+
+| Tier | Target n | Percentiles earned |
+|------|----------|--------------------|
+| deep | ≥500 | p50, p95, p99 |
+| shallow | ≥100 | p50, p95 |
+| capped | `floor(budget / (passMs × 1.05))` | whatever the policy allows for that n |
+
+Publication rules (`PERCENTILE_POLICY` in `src/lib/results/policy.ts`):
+
+- **p95** only when `n ≥ 100` and the cell is not truncated
+- **p99** only when `n ≥ 500` and the cell is not truncated
+- truncated / non-converged cells that still store a summary keep **p50
+  only**
+
+Timed sample budget is 30 s (`BULK_NON_CONVERGENCE_MS`). A separate wall
+cap of 60 s (`BULK_CELL_WALL_CAP_MS`) covers untimed restore / establish
+/ estimate as well as timed work. Stopping short records
+`didNotConverge` with `stopReason: "timed-budget"` or `"wall-cap"`.
+Matrix config recorded `warmup: 5`, `iterations: 500` (deep target),
+`maxDurationMs: 30000`.
+
+p99 is reported only where it is earned. A deep target that still
+finishes with `n ≥ 500` publishes p99; a shallow or capped cell does
+not invent one.
+
+### Run acceptance (canaries, idle gate, drift)
+
+Publishable bulk runs go through the Mac runner acceptance path:
+
+- **Idle gate** before launch (and a stored post-launch sample): quiet
+  host under fixed rules (load average, AC power, thermal nominal, HID
+  idle, other-CPU share). Failed gates abort the campaign for
+  `kind=benchmark`.
+- **Canary bookends**: a cheap Canvas canary cell at session start and
+  end on fresh pages. Absolute p50 drift may be at most **10%**
+  (`CANARY_MAX_DRIFT_PCT`). The canary batch is grown until p50 clears
+  a timer floor (`max(50 ms, 20 × timerPrecisionMs)`).
+- **Safari end canary**: for Safari bulk only, the runner closes and
+  relaunches a fresh WebDriver session immediately before the end
+  canary (recorded as `endCanary=fresh-session` in notes). Fresh-page
+  navigation alone was not enough after Canvas pre-warm. Chrome and
+  Firefox keep fresh-page bookends without a session relaunch.
+- **Campaign drift**: between-run coefficient of variation of p50 must
+  stay within **15%** (`CAMPAIGN_MAX_CV_PCT`), except cells below the
+  timer-resolution floor (`20 × timerPrecisionMs`).
+
 ## Out of scope (for now)
 
-This lab measures single-call costs of layout-related operations across browsers. It does **not** currently measure:
+This lab measures layout-related operation costs across browsers. It
+does **not** currently measure:
 
 - Bundle-size impact of the libraries under test
-- Memory pressure under sustained load
-- Real-world rendering performance with frame-budget constraints
+- Memory pressure under sustained load, or allocation / heap profiling
+  during bulk passes
+- GPU, paint, composite, or frame-budget costs (timed work is layout
+  measurement and arithmetic / canvas measureText paths, not paint)
+- Resetting browser engine font or layout caches (DOM cold/warm cannot
+  flush those; only Pretext and Canvas caches are under harness control)
 - Server-side rendering and hydration paths
 - Mobile devices (any kind)
 - Accessibility-tree integrity

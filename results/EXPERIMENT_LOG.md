@@ -5,6 +5,16 @@ Add entries with `pnpm results:log`, not by hand.
 
 <!-- entries: newest first, never edited; a correction is a new entry -->
 
+## 2026-12-14 04:50 MSK - AXV-629 Safari warm cache mini-study N=1000 on main 6aeb4b2 (campaign exp02-cache-warm-safari-20261214)
+- Goal: Replace the rejected 2026-12-13 Safari warm runs as the Safari warm data for AXV-629 after the AXV-767 fresh-session end-canary fix.
+- Setup: Real consumer Mac mini M4, macOS 27.0.1, Safari 27.0.1. Headed stock Safari. Production build of main 6aeb4b2 (gitDirty false), seed 20261213 matching Chrome/Firefox warm runs, cacheState=warm, n=1000, first-render and re-layout, strategies dom-batched/dom-thrashed/canvas/pretext, --repeats 1. Idle gate passed. End canary uses a fresh WebDriver session (notes endCanary=fresh-session).
+- Runs: 2 (6739 accepted, 222a accepted)
+- Result: 2 of 2 runs accepted. Canary drift: 6739 +4.05 percent (987.5 to 1027.5 ms), 222a +1.08 percent (1014 to 1025 ms), both under the 10 percent gate.
+- Anomalies: None on these runs. Earlier Safari warm attempts 0e8d (+19.4 percent) and 439e (+21.9 percent) in campaign exp02-cache-warm-20261213 remain rejected evidence and are not rewritten.
+- Decision: Accept both Safari warm runs as the Safari warm data for AXV-629. Keep the 2026-12-13 rejected Safari warm records unchanged.
+- Next: Run pnpm results:cache-compare for cold exp02-cache-cold-20261213 against Chrome/Firefox warm and against this Safari warm campaign; then draft the AXV-629 write-up with all three browsers.
+
+
 ## 2026-12-13 15:01 MSK - Exp 01 Pretext 1.0.0 addendum on main 0c593b4f (campaign exp01-addendum-20261213)
 - Goal: Re-measure Experiment 01 single-call cells on Pretext 1.0.0 (AXV-747) so the May 2026 0.0.6 numbers stay comparable.
 - Setup: Real consumer Mac mini M4, macOS 27.0.1, Chrome 158.0.8127.109, Firefox 161.0.1, Safari 27.0.1. Headed stock browsers, DevTools closed, idle gate passed. Production build 0c593b4f, Pretext 1.0.0, self-hosted Inter 4.1 resolved, seed 20261213, lengths 10/100/1000/5000, 60s cell budget with --allow-truncation.

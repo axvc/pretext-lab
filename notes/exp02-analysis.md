@@ -5,9 +5,13 @@ across R=3 accepted runs per browser from committed records in
 `results/runs/02-bulk-harness` for campaign `exp02-matrix-20261210`, loaded
 through `src/lib/figures/load-exp02.ts`. Machine: a real consumer Mac mini M4.
 
-**Warm-cache caveat.** Every cell in this campaign has `cacheState: "warm"`.
-Cold-vs-warm attribution remains open under AXV-629. Do not read these numbers
-as a claim about cold start.
+**Warm-cache caveat.** Every cell in this campaign has `cacheState: "warm"`
+with leave-alone warmth across the N-sweep on one page. Cold-vs-warm
+attribution is covered by AXV-629 (accepted cold campaign
+`exp02-cache-cold-20261213`, Chrome/Firefox warm `exp02-cache-warm-20261213`,
+Safari warm `exp02-cache-warm-safari-20261214`). Safari warm is accepted
+(R=2; canary drift +4.05% and +1.08%, `endCanary=fresh-session`). Read matrix
+numbers as warm leave-alone, not as the explicit pre-warm path.
 
 ---
 
@@ -18,7 +22,8 @@ On warm-cache `exp02-matrix-20261210`, Pretext first-render total time
 N=10, crosses below them on Firefox between N=100 and N=1000, and on Safari
 crosses below `dom-batched` only between N=1000 and N=5000 while staying at or
 below `dom-thrashed` across the measured range; re-layout layout p50 stays below
-both DOM strategies wherever both series have samples.
+both DOM strategies wherever both series have samples. Canvas first-render total
+is lower than Pretext at N=10000 in all three browsers.
 
 ---
 
@@ -47,7 +52,7 @@ both DOM strategies wherever both series have samples.
   stacked `prepare` (darker) + `layout` (lighter); other strategies are a single
   segment (first-render total, or re-layout layout p50).
 - **Caption must say:** re-layout is one width change `600px -> 480px`; dataset is
-  warm-cache (AXV-629 pending).
+  warm-cache leave-alone (AXV-629 cold/warm study completed; see article table).
 
 ---
 
@@ -122,7 +127,7 @@ cells are `below-resolution`. At N=5000 and N=10000, Chrome (and Safari at
 | Safari | 33.0 | 1.00 | 34.0 | 1.00 |
 
 Prepare dominates first-render Pretext time. After prepare is paid, each
-re-layout sample is only the layout pass at 480px (about 0.8–1.0 ms at N=1000).
+re-layout sample is only the layout pass at 480px (about 0.8 to 1.0 ms at N=1000).
 
 ### Totals at N=1000 for the other strategies
 
@@ -141,6 +146,27 @@ re-layout sample is only the layout pass at 480px (about 0.8–1.0 ms at N=1000)
 On Safari first-render at N=1000, `dom-batched` (23 ms) is still below Pretext
 total (34 ms). The re-layout column is where Pretext's layout-only cost (1 ms)
 pulls clearly below batched (4 ms) and thrashed (79 ms) on that browser.
+
+---
+
+## Cold vs warm at N=1000 (AXV-629, completed)
+
+Accepted campaigns: cold `exp02-cache-cold-20261213` (R=1 per browser), warm
+Chrome/Firefox `exp02-cache-warm-20261213` (R=1 each), Safari warm
+`exp02-cache-warm-safari-20261214` (R=2, canary drift +4.05% and +1.08%).
+Earlier Safari warm attempts in `exp02-cache-warm-20261213` remain rejected
+evidence and are not used. One run per condition (Safari warm median of two).
+
+First-render total ms (cold to warm):
+
+| Browser | pretext | canvas | dom-batched |
+|---------|---------|--------|-------------|
+| Chrome | 41.5 to 19.2 | 38.1 to 10.0 | 49.2 to 49.2 |
+| Firefox | 73 to 30 | 30 to 14 | 60 to 57 |
+| Safari | 125 to 21 (22 and 20) | 58 to 7 | 16 to 15 |
+
+Chrome warm lead over batched DOM is 30.0 ms; 7.7 ms exists cold and about
+22.3 ms (about 74%) arrives with the warm cache.
 
 ---
 
@@ -219,7 +245,8 @@ expected harness behavior (quadratic attached nodes; see
 
 ---
 
-## Open question carried forward
+## Closed question
 
-AXV-629 (cold vs warm) is still open. Until that mini-study lands, any claim
-that Pretext "wins on re-layout" must stay qualified as warm-cache only.
+AXV-629 (cold vs warm) is complete. Matrix claims remain warm leave-alone;
+article cold/warm table uses the accepted mini-study runs above, including
+Safari warm.

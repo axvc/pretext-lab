@@ -332,8 +332,10 @@ const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
       Campaign {EXP02_CAMPAIGN_ID}: median of {EXP02_RUNS_PER_BROWSER} accepted runs per
       browser on a real consumer Mac mini M4. First-render total time is prepareMs + layout
       p50. Terracotta callouts mark where Pretext crosses below each DOM baseline inside
-      N = 10..10000; the chart does not extrapolate past measured points. Dataset is
-      warm-cache (AXV-629 pending).
+      N = 10..10000 (log-linear interpolation on the five-point grid; about 290 / 410 /
+      3600 where a crossing exists). The chart does not extrapolate past measured points.
+      Dataset is warm-cache leave-alone across the N-sweep; see the article cold/warm
+      table for cache attribution.
     </p>
     {
       figureNotes.length > 0 && (

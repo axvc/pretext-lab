@@ -13,9 +13,8 @@ personal-roadmap.md
 PRD.md
 llm-project-instructions.md
 
-# LLM context layer — local only, except the ADR log committed for Exp 04+
-.wiki/*
-!.wiki/DECISIONS.md
+# LLM context layer — local only
+.wiki/
 .claude/commands/
 
 # Playwright

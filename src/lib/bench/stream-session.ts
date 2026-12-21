@@ -4,7 +4,7 @@ import {
   type CellBudgetAssessment,
 } from "./budget";
 import { collectPageEnv, type PageEnv } from "./env";
-import { BENCH_FONT, BENCH_LINE_HEIGHT_PX } from "./font";
+import { BENCH_FONT, BENCH_LINE_HEIGHT_PX, ensureBenchFont } from "./font";
 import { runBench } from "./run-bench";
 import { waitForFonts, waitForIdle, errorMessage } from "./session";
 import {
@@ -23,6 +23,8 @@ import {
   type StreamFixtureExport,
 } from "./stream-fixtures";
 import { summarize } from "./summarize";
+import { streamCanvasStrategy } from "./strategies/stream-canvas";
+import { streamDomStrategy } from "./strategies/stream-dom";
 import { clearStreamPretextCache, streamPretextStrategy } from "./strategies/stream-pretext";
 import type {
   StreamHandle,
@@ -34,6 +36,8 @@ import type { BenchSummary } from "./types";
 import { policySummary } from "../results/policy";
 
 export const streamStrategyMap: Partial<Record<StreamStrategyName, StreamStrategy>> = {
+  dom: streamDomStrategy,
+  canvas: streamCanvasStrategy,
   pretext: streamPretextStrategy,
 };
 
@@ -558,6 +562,78 @@ export function buildStreamPageRunRecordFromEnv(input: {
     ...input,
     env: collectPageEnv(),
   });
+}
+
+export type StreamHeightProbeResult = {
+  tokenCount: number;
+  widthPx: number;
+  seed: number;
+  chunkMode: StreamChunkMode;
+  /** Final bubble height after the last token, per strategy. */
+  heights: Record<StreamStrategyName, number>;
+  /** max(heights) - min(heights). */
+  spreadPx: number;
+};
+
+/**
+ * Correctness probe for e2e: stream the same fixture tokens through DOM,
+ * Canvas, and Pretext and return final bubble heights. Callers assert the
+ * three heights agree within a small tolerance under Inter 4.1.
+ */
+export async function probeStreamHeights(opts?: {
+  tokenCount?: number;
+  widthPx?: number;
+  seed?: number;
+  chunkMode?: StreamChunkMode;
+  fixedChunkSize?: number;
+  font?: string;
+}): Promise<StreamHeightProbeResult> {
+  const tokenCount = opts?.tokenCount ?? 40;
+  const widthPx = opts?.widthPx ?? 600;
+  const seed = opts?.seed ?? STREAM_FIXTURE_DEFAULTS.seed;
+  const chunkMode = opts?.chunkMode ?? STREAM_FIXTURE_DEFAULTS.mode;
+  const fixedChunkSize = opts?.fixedChunkSize ?? STREAM_FIXTURE_DEFAULTS.fixedChunkSize;
+  const font = opts?.font ?? BENCH_FONT;
+
+  const fixture = streamFixture({
+    seed,
+    mode: chunkMode,
+    fixedChunkSize,
+    tokenCount,
+  });
+
+  await ensureBenchFont(font);
+
+  const heights = {} as Record<StreamStrategyName, number>;
+  for (const name of STREAM_STRATEGY_NAMES) {
+    const strategy = streamStrategyMap[name];
+    if (!strategy) {
+      throw new Error(`stream strategy "${name}" is not installed`);
+    }
+    applyColdCache(name, clearCache);
+    const handle = await strategy.createStream({ font, widthPx });
+    let height = 0;
+    try {
+      for (const token of fixture.tokens) {
+        height = handle.appendToken(token);
+      }
+    } finally {
+      handle.teardown?.();
+    }
+    heights[name] = height;
+  }
+
+  const values = STREAM_STRATEGY_NAMES.map((name) => heights[name]!);
+  const spreadPx = Math.max(...values) - Math.min(...values);
+
+  return {
+    tokenCount: fixture.tokens.length,
+    widthPx,
+    seed,
+    chunkMode,
+    heights,
+    spreadPx,
+  };
 }
 
 export { STREAM_STRATEGY_NAMES, STREAM_FRAME_BUDGET_MS, STREAM_BATCH_SIZE };

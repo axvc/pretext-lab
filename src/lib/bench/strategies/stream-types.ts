@@ -1,14 +1,15 @@
 import type { StrategyName } from "./types";
 
 /**
- * Stream series for Experiment 04 (AXV-799). Same labels as the single-text
+ * Stream series for Experiment 04 (AXV-800). Same labels as the single-text
  * strategies (`dom` | `canvas` | `pretext`). Each implements "append one token,
- * return the bubble height". DOM and canvas land in AXV-800; the harness ships
- * with pretext so small-N runs and e2e smoke can complete.
+ * return the bubble height".
  */
 export type StreamStrategyName = StrategyName;
 
 export const STREAM_STRATEGY_NAMES: readonly StreamStrategyName[] = [
+  "dom",
+  "canvas",
   "pretext",
 ] as const;
 

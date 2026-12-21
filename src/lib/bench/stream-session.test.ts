@@ -42,6 +42,8 @@ describe("streamCellKey", () => {
   it("encodes strategy, chunk mode, and N", () => {
     expect(streamCellKey("pretext", "bpe-like", 100)).toBe("pretext-stream-bpe-100");
     expect(streamCellKey("pretext", "fixed", 50)).toBe("pretext-stream-fixed-50");
+    expect(streamCellKey("dom", "bpe-like", 20)).toBe("dom-stream-bpe-20");
+    expect(streamCellKey("canvas", "fixed", 40)).toBe("canvas-stream-fixed-40");
   });
 });
 

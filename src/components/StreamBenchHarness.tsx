@@ -11,6 +11,7 @@ import { probeDomCanvasParity } from "@/lib/bench/font";
 import { errorMessage } from "@/lib/bench/session";
 import {
   buildStreamPageRunRecord,
+  probeStreamHeights,
   runStreamSession,
   type StreamPageRunRecord,
 } from "@/lib/bench/stream-session";
@@ -20,12 +21,12 @@ const EXPERIMENT = "04-streaming-harness";
 
 const defaultOpts: Required<Pick<StreamRunOpts, "tokenCounts" | "strategies" | "warmup">> = {
   tokenCounts: [50],
-  strategies: ["pretext"],
+  strategies: ["dom", "canvas", "pretext"],
   warmup: 0,
 };
 
 /**
- * Minimal bench-only entry for the streaming harness (AXV-799).
+ * Minimal bench-only entry for the streaming harness (AXV-799 / AXV-800).
  * Not a public Exp 04 article: exposes window.__bench.runStream for Mac / e2e,
  * and RunExport so a small-N Chrome run can download schema-valid JSON.
  */
@@ -47,6 +48,7 @@ export function StreamBenchHarness() {
         throw new Error("bench: estimateBudgets is not available on the streaming harness");
       },
       probeTextWidths: (sample) => probeDomCanvasParity(sample),
+      probeStreamHeights: (opts) => probeStreamHeights(opts),
       runStream: async (opts, signals) => {
         setStatus("running");
         setLastError(null);

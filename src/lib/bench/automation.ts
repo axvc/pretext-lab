@@ -8,6 +8,7 @@ import type {
 import type { PageRunRecord } from "./record";
 import type {
   StreamChunkMode,
+  StreamHeightProbeResult,
   StreamPageRunRecord,
   StreamSessionConfig,
 } from "./stream-session";
@@ -169,6 +170,17 @@ export type BenchApi = {
     seed?: number;
     vocabularySize?: number;
   }): Promise<BulkHeightProbeRow[]>;
+  /**
+   * Stream height cross-check for e2e (same fixture tokens through DOM / Canvas /
+   * Pretext). Throws if this page did not install a stream height probe.
+   */
+  probeStreamHeights(opts?: {
+    tokenCount?: number;
+    widthPx?: number;
+    seed?: number;
+    chunkMode?: StreamChunkMode;
+    fixedChunkSize?: number;
+  }): Promise<StreamHeightProbeResult>;
 };
 
 export type BenchAdapter = {
@@ -192,6 +204,13 @@ export type BenchAdapter = {
     seed?: number;
     vocabularySize?: number;
   }) => Promise<BulkHeightProbeRow[]>;
+  probeStreamHeights?: (opts?: {
+    tokenCount?: number;
+    widthPx?: number;
+    seed?: number;
+    chunkMode?: StreamChunkMode;
+    fixedChunkSize?: number;
+  }) => Promise<StreamHeightProbeResult>;
 };
 
 export function installBenchApi(
@@ -288,6 +307,12 @@ export function installBenchApi(
         throw new Error("bench: probeBulkHeights is not available on this page");
       }
       return adapter.probeBulkHeights(opts);
+    },
+    probeStreamHeights(opts) {
+      if (!adapter.probeStreamHeights) {
+        throw new Error("bench: probeStreamHeights is not available on this page");
+      }
+      return adapter.probeStreamHeights(opts);
     },
   };
 
@@ -406,9 +431,10 @@ export function parseBulkAutoParams(search: string): BulkRunOpts | null {
 const STREAM_CHUNK_MODES: readonly StreamChunkMode[] = ["bpe-like", "fixed"];
 
 /**
- * Parses stream auto params: `?auto=1&mode=stream&n=50&strategies=pretext
+ * Parses stream auto params: `?auto=1&mode=stream&n=50&strategies=dom,canvas,pretext
  * &chunkMode=bpe-like&warmup=0&label=x`.
  * Returns null unless `auto=1` and `mode=stream`.
+ * When `strategies` is omitted, the harness defaults to all three stream series.
  */
 export function parseStreamAutoParams(search: string): StreamRunOpts | null {
   const params = new URLSearchParams(search);

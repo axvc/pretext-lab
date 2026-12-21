@@ -160,11 +160,11 @@ describe("parseStreamAutoParams", () => {
   it("parses n, strategies, and chunkMode", () => {
     expect(
       parseStreamAutoParams(
-        "?auto=1&mode=stream&n=50,100&strategies=pretext&chunkMode=fixed&fixedChunkSize=4&warmup=1&label=stream",
+        "?auto=1&mode=stream&n=50,100&strategies=dom,canvas,pretext&chunkMode=fixed&fixedChunkSize=4&warmup=1&label=stream",
       ),
     ).toEqual({
       tokenCounts: [50, 100],
-      strategies: ["pretext"],
+      strategies: ["dom", "canvas", "pretext"],
       chunkMode: "fixed",
       fixedChunkSize: 4,
       warmup: 1,

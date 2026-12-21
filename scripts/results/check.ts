@@ -20,6 +20,11 @@ export function hasOtherCpuProcesses(raw: unknown): boolean {
  * pnpm results:check                      structure of everything committed (schema, index, files)
  * pnpm results:check results/local/x.json acceptance of one candidate
  * pnpm results:check --campaign <id>      adds the between-run CV check for committed runs
+ *
+ * Page records for Exp 01 (`single`), Exp 02 (`mode: "bulk"`), and Exp 04
+ * (`mode: "stream"`) all parse through the shared Zod schema. Stream mode also
+ * requires tokenIndexes, cumulativeMs, frameBudgetExceedances, frameBudgetMs,
+ * and streamFixture hashes (AXV-799). Never commit host.idleGate.otherCpuProcesses.
  */
 export function checkAll(root = DEFAULT_ROOT): string[] {
   const problems: string[] = [];

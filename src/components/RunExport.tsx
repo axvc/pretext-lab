@@ -1,8 +1,12 @@
 import { useState } from "react";
-import type { PageRunRecord } from "@/lib/bench/record";
-import { exportFileName, pageRecordForCell, serializeRecord } from "@/lib/bench/export";
+import {
+  exportFileName,
+  pageRecordForCell,
+  serializeRecord,
+  type ExportablePageRecord,
+} from "@/lib/bench/export";
 
-type Props = { record: PageRunRecord | null };
+type Props = { record: ExportablePageRecord | null };
 
 const WHOLE_RUN = "";
 

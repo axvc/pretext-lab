@@ -246,13 +246,17 @@ describe("streamFixture - export metadata and hash", () => {
         {
           key: "pretext-stream-100",
           strategy: "pretext" as const,
-          input: { fixtureId: fixture.exportMeta.id },
+          input: { fixtureId: fixture.exportMeta.id, tokenCount: 100 },
           scenario: "single" as const,
           setupMs: null,
           batchSize: 1,
           samples: [0.1],
           nSamples: 1,
+          tokenIndexes: [0],
           truncated: false,
+          cumulativeMs: 0.1,
+          frameBudgetExceedances: 0,
+          frameBudgetMs: 1000 / 60,
           summary: {
             p50: 0.1,
             mean: 0.1,

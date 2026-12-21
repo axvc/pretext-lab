@@ -9,9 +9,16 @@ import type { StrategyName } from "./strategies/types";
 import type { BenchSummary } from "./types";
 
 /**
- * Browser-side part of a run record. A driver script adds host facts (OS, hardware,
- * load, browser and driver versions) and build facts (git sha, versions) before storing it.
- * The Zod schema and the storage layout are AXV-628 and AXV-754, not defined here.
+ * Browser-side part of a single-text (Exp 01) run record. A driver script adds
+ * host facts (OS, hardware, load, browser and driver versions) and build facts
+ * (git sha, versions) before storing it. The Zod schema and the storage layout
+ * are AXV-628 and AXV-754, not defined here.
+ *
+ * Exp 02 bulk and Exp 04 stream use their own page record builders
+ * (`buildBulkPageRunRecord`, `buildStreamPageRunRecord`) with `config.mode`
+ * `"bulk"` / `"stream"`. Those shapes still parse under the shared loose
+ * `PageRunRecordSchema`. Export helpers accept all three via
+ * `ExportablePageRecord` in `export.ts`.
  */
 export type PageRunRecord = {
   schemaVersion: 1;
@@ -31,6 +38,8 @@ export type PageRunRecord = {
     cooldownMs: number;
     lengths: number[];
     strategyOrder: StrategyName[];
+    /** Absent on Exp 01; bulk writes `"bulk"`, stream writes `"stream"`. */
+    mode?: "single" | "bulk" | "stream";
   };
   fixtures: Array<{
     id: string;

@@ -59,7 +59,11 @@ test("stream harness runStream completes a small-N three-strategy exportable run
     expect(cell.nSamples).toBe(20);
     expect(cell.samples).toHaveLength(20);
     expect(cell.tokenIndexes).toEqual([...Array(20).keys()]);
-    expect(cell.cumulativeMs).toBeGreaterThan(0);
+    // Firefox / WebKit timers are often 1 ms, so a 20-token canvas (or even
+    // DOM) cell can legitimately record every sample as 0 and sum to 0.
+    expect(cell.cumulativeMs).not.toBeNull();
+    expect(Number.isFinite(cell.cumulativeMs)).toBe(true);
+    expect(cell.cumulativeMs!).toBeGreaterThanOrEqual(0);
     expect(cell.frameBudgetExceedances).toBeGreaterThanOrEqual(0);
     expect(cell.frameBudgetMs).toBeCloseTo(1000 / 60, 5);
     expect(cell.summary?.n).toBe(20);

@@ -5,9 +5,11 @@ import {
   buildBulkCanaryOpts,
   buildBulkMainOpts,
   buildSingleMainOpts,
+  buildStreamMainOpts,
   bulkCanaryCellKey,
   bulkPlanKeys,
   bulkSampleCostsForRun,
+  defaultStreamTokenCounts,
   flagPresent,
   parseBenchMode,
   parseBrowsers,
@@ -15,9 +17,13 @@ import {
   parseBulkScenarios,
   parseBulkStrategies,
   parseNumberList,
+  parseStreamChunkMode,
+  parseStreamStrategies,
   resolveBulkCacheStateFlag,
   singlePlanKeys,
   slotDeadlineMs,
+  STREAM_CANARY_PARAGRAPH_COUNT,
+  streamPlanKeys,
 } from "./run-config";
 
 describe("parseBenchMode", () => {
@@ -26,12 +32,14 @@ describe("parseBenchMode", () => {
     expect(parseBenchMode("single")).toBe("single");
   });
 
-  it("accepts bulk", () => {
+  it("accepts bulk and stream", () => {
     expect(parseBenchMode("bulk")).toBe("bulk");
+    expect(parseBenchMode("stream")).toBe("stream");
   });
 
   it("rejects unknown modes", () => {
     expect(() => parseBenchMode("matrix")).toThrow(/unknown --mode/);
+    expect(() => parseBenchMode("matrix")).toThrow(/single, bulk, or stream/);
   });
 });
 
@@ -45,6 +53,12 @@ describe("benchPageUrl", () => {
   it("opens the bulk harness at /bench/bulk", () => {
     expect(benchPageUrl("http://127.0.0.1:4321", "bulk", "ignored")).toBe(
       "http://127.0.0.1:4321/bench/bulk",
+    );
+  });
+
+  it("opens the stream harness at /bench/stream", () => {
+    expect(benchPageUrl("http://127.0.0.1:4321", "stream", "ignored")).toBe(
+      "http://127.0.0.1:4321/bench/stream",
     );
   });
 });
@@ -151,6 +165,65 @@ describe("bulk plan helpers", () => {
   });
 });
 
+describe("stream plan helpers", () => {
+  it("buildStreamMainOpts omits maxDurationMs when unset", () => {
+    const opts = buildStreamMainOpts({
+      tokenCounts: [20, 50],
+      strategies: ["dom", "canvas", "pretext"],
+      chunkMode: "bpe-like",
+      warmup: 0,
+      cooldownMs: 500,
+      allowTruncation: false,
+      seed: 42,
+      label: "c:chrome:r1",
+    });
+    expect(opts.maxDurationMs).toBeUndefined();
+    expect(opts.tokenCounts).toEqual([20, 50]);
+    expect(opts.strategies).toEqual(["dom", "canvas", "pretext"]);
+    expect(opts.chunkMode).toBe("bpe-like");
+    expect(opts.fixedChunkSize).toBeUndefined();
+  });
+
+  it("buildStreamMainOpts passes fixed chunk size and duration override", () => {
+    const opts = buildStreamMainOpts({
+      tokenCounts: [20],
+      strategies: ["pretext"],
+      chunkMode: "fixed",
+      fixedChunkSize: 4,
+      warmup: 0,
+      maxDurationMs: 30_000,
+      cooldownMs: 0,
+      allowTruncation: true,
+      seed: 1,
+      label: "smoke",
+    });
+    expect(opts.chunkMode).toBe("fixed");
+    expect(opts.fixedChunkSize).toBe(4);
+    expect(opts.maxDurationMs).toBe(30_000);
+  });
+
+  it("streamPlanKeys covers strategy × N for the campaign chunkMode", () => {
+    expect(streamPlanKeys([20, 50], ["dom", "pretext"], "bpe-like")).toEqual([
+      "dom-stream-bpe-20",
+      "dom-stream-bpe-50",
+      "pretext-stream-bpe-20",
+      "pretext-stream-bpe-50",
+    ]);
+    expect(streamPlanKeys([40], ["canvas"], "fixed")).toEqual(["canvas-stream-fixed-40"]);
+  });
+
+  it("defaultStreamTokenCounts differs for smoke vs benchmark", () => {
+    expect(defaultStreamTokenCounts("smoke")).toEqual([20]);
+    expect(defaultStreamTokenCounts("exploratory")).toEqual([20]);
+    expect(defaultStreamTokenCounts("benchmark")).toEqual([50, 100]);
+    expect(defaultStreamTokenCounts("calibration")).toEqual([50, 100]);
+  });
+
+  it("STREAM_CANARY_PARAGRAPH_COUNT is independent of tokenCounts", () => {
+    expect(STREAM_CANARY_PARAGRAPH_COUNT).toBe(10);
+  });
+});
+
 describe("parsers", () => {
   it("parseBrowsers / parseNumberList / bulk enums", () => {
     expect(parseBrowsers("safari,chrome")).toEqual(["safari", "chrome"]);
@@ -160,6 +233,15 @@ describe("parsers", () => {
     expect(parseBulkStrategies("pretext,canvas")).toEqual(["pretext", "canvas"]);
     expect(parseBulkCacheState("warm")).toBe("warm");
     expect(() => parseBulkStrategies("dom")).toThrow(/unknown bulk strategy/);
+  });
+
+  it("parseStreamStrategies / parseStreamChunkMode", () => {
+    expect(parseStreamStrategies(undefined)).toEqual(["dom", "canvas", "pretext"]);
+    expect(parseStreamStrategies("pretext,dom")).toEqual(["pretext", "dom"]);
+    expect(() => parseStreamStrategies("dom-batched")).toThrow(/unknown stream strategy/);
+    expect(parseStreamChunkMode(undefined)).toBe("bpe-like");
+    expect(parseStreamChunkMode("fixed")).toBe("fixed");
+    expect(() => parseStreamChunkMode("bytes")).toThrow(/expected bpe-like or fixed/);
   });
 
   it("resolveBulkCacheStateFlag accepts --cache and --cache-state", () => {
@@ -235,5 +317,12 @@ describe("slotDeadlineMs", () => {
   it("does not shrink the bulk deadline below the wall cap when maxDurationMs is short", () => {
     const bulk = slotDeadlineMs({ mode: "bulk", cellCount: 2, maxDurationMs: 5_000 });
     expect(bulk).toBe(2 * 2 * (60_000 + 15_000) + 120_000);
+  });
+
+  it("uses one stream pass against the 60 s stream wall cap", () => {
+    const stream = slotDeadlineMs({ mode: "stream", cellCount: 3, maxDurationMs: undefined });
+    expect(stream).toBe(3 * 1 * (60_000 + 15_000) + 120_000);
+    const short = slotDeadlineMs({ mode: "stream", cellCount: 3, maxDurationMs: 5_000 });
+    expect(short).toBe(3 * 1 * (60_000 + 15_000) + 120_000);
   });
 });

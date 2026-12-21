@@ -1,4 +1,6 @@
 import { mulberry32 } from "../../src/lib/bench/random";
+import type { StreamChunkMode } from "../../src/lib/bench/stream-fixtures";
+import type { StreamStrategyName } from "../../src/lib/bench/strategies/stream-types";
 import type { RunKind } from "../../src/lib/results/schema";
 import type { BrowserName } from "./types";
 
@@ -18,6 +20,64 @@ export type Manifest = {
   config: Record<string, unknown>;
   slots: ManifestSlot[];
 };
+
+/** One in-page stream cell: strategy × token count (chunkMode is campaign-wide). */
+export type StreamWorkCell = {
+  strategy: StreamStrategyName;
+  tokenCount: number;
+};
+
+/**
+ * Exp 04 stream work axes inside one browser slot (AXV-801).
+ * Campaign slots remain browser × repeat; each slot runs this N × strategy grid
+ * under one chunkMode via window.__bench.runStream.
+ */
+export function planStreamWorkCells(
+  tokenCounts: readonly number[],
+  strategies: readonly StreamStrategyName[],
+): StreamWorkCell[] {
+  if (tokenCounts.length < 1) throw new Error("tokenCounts must be non-empty");
+  if (strategies.length < 1) throw new Error("strategies must be non-empty");
+  const cells: StreamWorkCell[] = [];
+  for (const strategy of strategies) {
+    for (const tokenCount of tokenCounts) {
+      cells.push({ strategy, tokenCount });
+    }
+  }
+  return cells;
+}
+
+/** Manifest config fragment for a stream campaign (browser axis lives in slots). */
+export function streamCampaignConfig(input: {
+  tokenCounts: number[];
+  strategies: StreamStrategyName[];
+  chunkMode: StreamChunkMode;
+  fixedChunkSize?: number | null;
+  warmup: number;
+  maxDurationMs: number | null;
+  cooldownMs: number;
+  betweenRunsMs: number;
+  headless: boolean;
+  browsers: BrowserName[];
+  repeats: number;
+}): Record<string, unknown> {
+  return {
+    mode: "stream",
+    experiment: "04-streaming-harness",
+    browsers: input.browsers,
+    repeats: input.repeats,
+    tokenCounts: input.tokenCounts,
+    strategies: input.strategies,
+    chunkMode: input.chunkMode,
+    fixedChunkSize: input.fixedChunkSize ?? null,
+    workCells: planStreamWorkCells(input.tokenCounts, input.strategies).length,
+    warmup: input.warmup,
+    maxDurationMs: input.maxDurationMs,
+    cooldownMs: input.cooldownMs,
+    betweenRunsMs: input.betweenRunsMs,
+    headless: input.headless,
+  };
+}
 
 /** Every (browser, repeat) pair, shuffled with mulberry32(seed) via Fisher–Yates. */
 export function planCampaign(browsers: BrowserName[], repeats: number, seed: number): Slot[] {

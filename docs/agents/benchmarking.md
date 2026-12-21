@@ -258,3 +258,39 @@ Bulk CLI notes:
 | `--sample-cost-ms` | unset | Intentional per-cell overrides only. The runner may estimate up front to log warnings or refuse a hard budget; it does not copy those estimates into `runBulk`, so per-cell preflight, re-layout handoff, and the wall cap stay inside the page session. |
 
 Bulk canary uses `window.__bench.runBulkCanary`, not a timed bulk cell. It times the wall of `canaryBatchSize` (default 1000, doubles up to 262144) canvas `measureAll` calls at N=`min(--n)` until canary p50 is at least `max(50 ms, 20 × timerPrecisionMs)` (AXV-765). That keeps start/end walls well above Firefox/Safari 1 ms timers and Chrome ~0.1 ms timers, where a single `canvas-first-render-n10` sample rounds to 0 and a 2 ms tick on a ~3 ms wall reads as ~67% drift. The chosen batch is recorded in the cell id (`canvas-first-render-n10-canaryx8000`) and reused exactly for the end canary. If the max batch still cannot reach the floor, the run fails instead of reporting sub-resolution drift. **Start canary, main work, and end canary each run after a fresh navigation to `/bench/bulk` and a font probe** (AXV-764 / AXV-767) so end drift measures the machine, not leftover page state, and so budget estimate does not inherit canary page state. On Safari bulk only, the end canary additionally runs in a freshly relaunched WebDriver session (AXV-767; see Safari notes) so Canvas pre-warm does not inflate end-canary p50; Chrome and Firefox keep the fresh-page path. Between cells, `waitForIdle` uses `requestIdleCallback` with a timeout (and a `setTimeout` fallback) so Safari cannot hang forever awaiting idle time. The Mac runner also applies a labeled page-step timeout around `estimateBulkBudgets` and `runBulk`. Timed bulk measurement samples stay `batchSize: 1` (AXV-522). Exp 01 still uses `canvas-5000`. Do not publish numbers from this cloud box or Playwright WebKit.
+
+## Stream mode (Exp 04 harness)
+
+Streaming chat layouts use a separate `/bench/stream` page and `window.__bench.runStream`. One cell is one pass over an N-token stream; each timed sample is the cost of appending one token and recomputing the bubble height (`batchSize: 1`). Series are `dom`, `canvas`, and `pretext` (same labels as Exp 01 single-text).
+
+### Mac runner stream mode (`pnpm bench:run -- --mode stream`)
+
+Opens `/bench/stream`, calls `runStream`, and writes the same Zod run-record wrapper into `results/local/`. Reuses Exp 02 canary bookends (`runBulkCanary` on the stream page) and the same idle-gate rules; process inventories stay console-only and never enter committed JSON.
+
+```bash
+pnpm bench:build
+pnpm bench:drivers
+pnpm bench:preflight -- --kind smoke --browsers chrome,firefox,safari
+pnpm bench:run -- --mode stream --kind smoke --browsers chrome,firefox,safari \
+  --n 20 --strategies dom,canvas,pretext --chunk-mode bpe-like \
+  --repeats 1 --allow-truncation --campaign smoke-stream-<id>
+# inspect results/local/<runId>.json
+pnpm results:check results/local/<runId>.json
+pnpm results:add results/local/<runId>.json
+pnpm results:log --title "Exp 04 stream smoke" --campaign smoke-stream-<id> --result "..."
+```
+
+Stream CLI notes:
+
+| Flag | Stream default | Notes |
+| --- | --- | --- |
+| `--mode stream` | (required for stream) | Opens `/bench/stream` |
+| `--n` | smoke `20`; benchmark `50,100` | Token counts |
+| `--strategies` | `dom,canvas,pretext` | Stream series |
+| `--chunk-mode` | `bpe-like` | Or `fixed` (equal-slice control) |
+| `--fixed-chunk-size` | unset (harness default 4) | Fixed mode only |
+| `--warmup` | `0` | |
+| `--max-duration-ms` | omitted | Omit so `resolveStreamDurationBudget` decides (60 s wall) |
+| `--allow-truncation` | off for benchmark | Smoke / exploratory allow truncation by default |
+
+Campaign axes are browser × repeat (slots) with N × strategy cells inside each slot under one chunk mode. Do not publish numbers from this cloud box or Playwright WebKit.

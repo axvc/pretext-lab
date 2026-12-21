@@ -304,9 +304,24 @@ async function runOneStreamCell(
     let tokenIndex = 0;
     const wallStart = now();
 
+    // When the probe cost is unknown (coarse timer → median 0), do not let
+    // runBench call measure() for its internal estimate: that would append
+    // tokens[0] before the timed loop and shift every sample by one.
+    // An empty estimateBatchWallMs skips that path and leaves sampleMs null.
+    const runBenchCostOpts =
+      estimatedTokenMs != null
+        ? { sampleCostMs: estimatedTokenMs }
+        : { estimateBatchWallMs: [] as number[] };
+
     const { timings, truncated, budget: loopBudget } = await runBench(
       {
         measure: () => {
+          if (tokenIndex >= tokens.length) {
+            throw new Error(
+              `stream cell ${key}: measure called past end of stream ` +
+                `(tokenIndex=${tokenIndex}, tokenCount=${tokens.length})`,
+            );
+          }
           const token = tokens[tokenIndex]!;
           tokenIndex += 1;
           return handle!.appendToken(token);
@@ -322,7 +337,7 @@ async function runOneStreamCell(
         batchSize: STREAM_BATCH_SIZE,
         maxDurationMs: plannedMaxDurationMs,
         allowTruncation: true,
-        sampleCostMs: estimatedTokenMs ?? undefined,
+        ...runBenchCostOpts,
         cellKey: key,
         now,
         yieldBetweenSamples: true,

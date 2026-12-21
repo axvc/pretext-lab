@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { PageRunRecord } from "../bench/record";
+import { buildStreamPageRunRecord } from "../bench/stream-session";
 import { PageRunRecordSchema, parsePageRunRecord, parseRunRecord, type PageRunRecordInput } from "./schema";
 import { cell, pageRecord, runRecord } from "./testing";
 
@@ -100,6 +101,137 @@ describe("PageRunRecord schema", () => {
     } as never;
     page.config.strategyOrder = ["pretext"] as never;
     expect(parsePageRunRecord(page).ok).toBe(true);
+  });
+});
+
+describe("stream mode page record validation (AXV-799)", () => {
+  const frameBudgetMs = 1000 / 60;
+  const samples = [1, 2, 20, 3];
+
+  function streamPage() {
+    return buildStreamPageRunRecord({
+      experiment: "04-streaming-harness",
+      startedAt: new Date("2026-12-21T00:00:00.000Z"),
+      finishedAt: new Date("2026-12-21T00:01:00.000Z"),
+      env: {
+        userAgent: "test",
+        browserName: "Chrome",
+        timerPrecisionMs: 0.1,
+        crossOriginIsolated: false,
+        devicePixelRatio: 1,
+        hardwareConcurrency: 8,
+      },
+      config: {
+        tokenCounts: [4],
+        strategies: ["pretext"],
+        chunkMode: "bpe-like",
+        seed: 20261213,
+      },
+      cells: [
+        {
+          key: "pretext-stream-bpe-4",
+          strategy: "pretext",
+          chunkMode: "bpe-like",
+          tokenCount: 4,
+          setupMs: 0.5,
+          batchSize: 1,
+          samples: [...samples],
+          nSamples: 4,
+          tokenIndexes: [0, 1, 2, 3],
+          truncated: false,
+          summary: {
+            p50: 2.5,
+            mean: 6.5,
+            stdDev: 0,
+            min: 1,
+            max: 20,
+            n: 4,
+          },
+          cumulativeMs: 26,
+          frameBudgetExceedances: 1,
+          frameBudgetMs,
+          error: null,
+        },
+      ],
+    });
+  }
+
+  it("accepts a consistent stream export", () => {
+    expect(parsePageRunRecord(streamPage()).ok).toBe(true);
+  });
+
+  it("rejects non-sequential or non-integer tokenIndexes", () => {
+    const shifted = streamPage();
+    shifted.cells[0]!.tokenIndexes = [1, 2, 3, 4];
+    const shiftedResult = parsePageRunRecord(shifted);
+    expect(shiftedResult.ok).toBe(false);
+    if (!shiftedResult.ok) {
+      expect(shiftedResult.errors.join("\n")).toMatch(/tokenIndexes must be \[0, 1/);
+    }
+
+    const fractional = streamPage();
+    fractional.cells[0]!.tokenIndexes = [0, 1, 2.5, 3] as never;
+    const fractionalResult = parsePageRunRecord(fractional);
+    expect(fractionalResult.ok).toBe(false);
+    if (!fractionalResult.ok) {
+      expect(fractionalResult.errors.join("\n")).toMatch(/tokenIndexes must be \[0, 1/);
+    }
+  });
+
+  it("rejects negative or mismatched cumulativeMs", () => {
+    const negative = streamPage();
+    negative.cells[0]!.cumulativeMs = -1;
+    const negativeResult = parsePageRunRecord(negative);
+    expect(negativeResult.ok).toBe(false);
+    if (!negativeResult.ok) {
+      expect(negativeResult.errors.join("\n")).toMatch(/cumulativeMs must be a finite non-negative/);
+    }
+
+    const mismatched = streamPage();
+    mismatched.cells[0]!.cumulativeMs = 99;
+    const mismatchedResult = parsePageRunRecord(mismatched);
+    expect(mismatchedResult.ok).toBe(false);
+    if (!mismatchedResult.ok) {
+      expect(mismatchedResult.errors.join("\n")).toMatch(/cumulativeMs must equal sum\(samples\)/);
+    }
+  });
+
+  it("rejects negative, fractional, or mismatched frameBudgetExceedances", () => {
+    const negative = streamPage();
+    negative.cells[0]!.frameBudgetExceedances = -1;
+    const negativeResult = parsePageRunRecord(negative);
+    expect(negativeResult.ok).toBe(false);
+    if (!negativeResult.ok) {
+      expect(negativeResult.errors.join("\n")).toMatch(/frameBudgetExceedances must be a non-negative integer/);
+    }
+
+    const fractional = streamPage();
+    fractional.cells[0]!.frameBudgetExceedances = 1.5;
+    const fractionalResult = parsePageRunRecord(fractional);
+    expect(fractionalResult.ok).toBe(false);
+    if (!fractionalResult.ok) {
+      expect(fractionalResult.errors.join("\n")).toMatch(/frameBudgetExceedances must be a non-negative integer/);
+    }
+
+    const mismatched = streamPage();
+    mismatched.cells[0]!.frameBudgetExceedances = 3;
+    const mismatchedResult = parsePageRunRecord(mismatched);
+    expect(mismatchedResult.ok).toBe(false);
+    if (!mismatchedResult.ok) {
+      expect(mismatchedResult.errors.join("\n")).toMatch(
+        /frameBudgetExceedances must equal count of samples/,
+      );
+    }
+  });
+
+  it("rejects non-positive frameBudgetMs", () => {
+    const bad = streamPage();
+    bad.cells[0]!.frameBudgetMs = 0;
+    const result = parsePageRunRecord(bad);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.join("\n")).toMatch(/frameBudgetMs must be a finite positive/);
+    }
   });
 });
 

@@ -150,9 +150,12 @@ export const PageRunRecordSchema = z
       ctx.addIssue({ code: "custom", message: "finishedAt is before startedAt" });
     }
 
-    // Exp 04 stream (AXV-799): when mode is stream, require token-axis fields.
+    // Exp 04 stream (AXV-799): when mode is stream, require token-axis fields
+    // and keep them consistent with samples / frame budget.
     const mode = (page.config as { mode?: unknown }).mode;
     if (mode === "stream") {
+      /** Floating-point slack when comparing cumulativeMs to sum(samples). */
+      const CUMULATIVE_TOLERANCE_MS = 1e-3;
       for (const cell of page.cells) {
         const streamCell = cell as {
           key: string;
@@ -160,42 +163,112 @@ export const PageRunRecordSchema = z
           cumulativeMs?: unknown;
           frameBudgetExceedances?: unknown;
           frameBudgetMs?: unknown;
+          samples: number[];
           nSamples: number;
         };
+        const label = `stream cell ${streamCell.key}`;
+
         if (!Array.isArray(streamCell.tokenIndexes)) {
           ctx.addIssue({
             code: "custom",
-            message: `stream cell ${streamCell.key} requires tokenIndexes`,
+            message: `${label} requires tokenIndexes`,
           });
         } else if (streamCell.tokenIndexes.length !== streamCell.nSamples) {
           ctx.addIssue({
             code: "custom",
-            message: `stream cell ${streamCell.key}: tokenIndexes.length must equal nSamples`,
+            message: `${label}: tokenIndexes.length must equal nSamples`,
           });
+        } else {
+          for (let i = 0; i < streamCell.tokenIndexes.length; i++) {
+            const idx = streamCell.tokenIndexes[i];
+            if (typeof idx !== "number" || !Number.isInteger(idx) || idx !== i) {
+              ctx.addIssue({
+                code: "custom",
+                message: `${label}: tokenIndexes must be [0, 1, ..., nSamples - 1]`,
+              });
+              break;
+            }
+          }
         }
+
         if (
           typeof streamCell.cumulativeMs !== "number" &&
           streamCell.cumulativeMs !== null
         ) {
           ctx.addIssue({
             code: "custom",
-            message: `stream cell ${streamCell.key} requires cumulativeMs`,
+            message: `${label} requires cumulativeMs`,
           });
+        } else if (typeof streamCell.cumulativeMs === "number") {
+          if (!Number.isFinite(streamCell.cumulativeMs) || streamCell.cumulativeMs < 0) {
+            ctx.addIssue({
+              code: "custom",
+              message: `${label}: cumulativeMs must be a finite non-negative number`,
+            });
+          } else if (Array.isArray(streamCell.samples) && streamCell.samples.length > 0) {
+            let sum = 0;
+            for (const sample of streamCell.samples) sum += sample;
+            if (Math.abs(streamCell.cumulativeMs - sum) > CUMULATIVE_TOLERANCE_MS) {
+              ctx.addIssue({
+                code: "custom",
+                message: `${label}: cumulativeMs must equal sum(samples) within ${CUMULATIVE_TOLERANCE_MS} ms`,
+              });
+            }
+          }
         }
+
+        if (
+          typeof streamCell.frameBudgetMs !== "number" &&
+          streamCell.frameBudgetMs !== null
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            message: `${label} requires frameBudgetMs`,
+          });
+        } else if (typeof streamCell.frameBudgetMs === "number") {
+          if (!Number.isFinite(streamCell.frameBudgetMs) || streamCell.frameBudgetMs <= 0) {
+            ctx.addIssue({
+              code: "custom",
+              message: `${label}: frameBudgetMs must be a finite positive number`,
+            });
+          }
+        }
+
         if (
           typeof streamCell.frameBudgetExceedances !== "number" &&
           streamCell.frameBudgetExceedances !== null
         ) {
           ctx.addIssue({
             code: "custom",
-            message: `stream cell ${streamCell.key} requires frameBudgetExceedances`,
+            message: `${label} requires frameBudgetExceedances`,
           });
-        }
-        if (typeof streamCell.frameBudgetMs !== "number") {
-          ctx.addIssue({
-            code: "custom",
-            message: `stream cell ${streamCell.key} requires frameBudgetMs`,
-          });
+        } else if (typeof streamCell.frameBudgetExceedances === "number") {
+          const exceedances = streamCell.frameBudgetExceedances;
+          if (
+            !Number.isInteger(exceedances) ||
+            exceedances < 0 ||
+            exceedances > streamCell.nSamples
+          ) {
+            ctx.addIssue({
+              code: "custom",
+              message: `${label}: frameBudgetExceedances must be a non-negative integer <= nSamples`,
+            });
+          } else if (
+            Array.isArray(streamCell.samples) &&
+            typeof streamCell.frameBudgetMs === "number" &&
+            Number.isFinite(streamCell.frameBudgetMs)
+          ) {
+            let expected = 0;
+            for (const sample of streamCell.samples) {
+              if (sample > streamCell.frameBudgetMs) expected += 1;
+            }
+            if (exceedances !== expected) {
+              ctx.addIssue({
+                code: "custom",
+                message: `${label}: frameBudgetExceedances must equal count of samples > frameBudgetMs`,
+              });
+            }
+          }
         }
       }
       for (const fixture of page.fixtures) {

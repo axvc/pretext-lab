@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parsePageRunRecord } from "../results/schema";
 import { serializeRecord } from "./export";
 import { STREAM_FRAME_BUDGET_MS, cumulativeStreamCost } from "./stream-sampling";
+import { streamFixture } from "./stream-fixtures";
 import {
   buildStreamPageRunRecord,
   runStreamSession,
@@ -81,6 +82,64 @@ describe("runStreamSession", () => {
     expect(cell.frameBudgetMs).toBe(STREAM_FRAME_BUDGET_MS);
     expect(cell.summary?.n).toBe(tokenCount);
     expect(cell.batchSize).toBe(1);
+  });
+
+  it("does not shift tokens when estimateTokenMs is null (zero clock)", async () => {
+    const tokenCount = 6;
+    const expected = streamFixture({
+      tokenCount,
+      seed: 20261213,
+      mode: "bpe-like",
+    }).tokens;
+    expect(expected).toHaveLength(tokenCount);
+
+    // First createStream is the untimed probe; second is the timed pass.
+    let streamGeneration = 0;
+    const measuredTokens: string[] = [];
+    const strategy: StreamStrategy = {
+      name: "pretext",
+      createStream: async () => {
+        const generation = streamGeneration;
+        streamGeneration += 1;
+        const handle: StreamHandle = {
+          appendToken: (token: string) => {
+            if (generation === 1) measuredTokens.push(token);
+            return 12;
+          },
+        };
+        return handle;
+      },
+    };
+
+    const cells = await runStreamSession(
+      {
+        tokenCounts: [tokenCount],
+        strategies: ["pretext"],
+        chunkMode: "bpe-like",
+        seed: 20261213,
+        warmup: 0,
+        maxDurationMs: 60_000,
+        // No sampleCostMsByKey: zero clock makes probe median 0 → null estimate.
+      },
+      {},
+      {
+        strategies: { pretext: strategy },
+        now: () => 0,
+        waitForFonts: async () => {},
+        waitForIdle: async () => {},
+        clearCache: () => {},
+      },
+    );
+
+    expect(cells).toHaveLength(1);
+    const cell = cells[0]!;
+    expect(cell.error).toBeNull();
+    expect(cell.truncated).toBe(false);
+    expect(cell.nSamples).toBe(tokenCount);
+    expect(cell.samples).toHaveLength(tokenCount);
+    expect(measuredTokens).toEqual(expected);
+    expect(measuredTokens).not.toContain(undefined);
+    expect(measuredTokens.every((t) => typeof t === "string")).toBe(true);
   });
 
   it("marks unavailable strategies instead of throwing the whole session", async () => {

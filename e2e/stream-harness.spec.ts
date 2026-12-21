@@ -4,7 +4,7 @@ import { blockFonts, collectConsoleErrors, waitForBenchApi } from "./helpers";
 const PATH = "/bench/stream";
 
 /**
- * Height parity across DOM / Canvas / Pretext for a finished stream bubble.
+ * Height parity across DOM / Canvas / Pretext for every streamed token.
  * One CSS pixel of slack covers subpixel DOM rounding against integer line heights.
  */
 const HEIGHT_TOLERANCE_PX = 1;
@@ -73,7 +73,7 @@ test("stream harness runStream completes a small-N three-strategy exportable run
   expect(errors).toEqual([]);
 });
 
-test("DOM, Canvas, and Pretext stream heights agree within tolerance", async ({ page }) => {
+test("per-token heights agree for BPE-like streams at 600px", async ({ page }) => {
   test.setTimeout(STREAM_SMOKE_TIMEOUT_MS);
   await page.goto(PATH);
   await waitForBenchApi(page);
@@ -88,11 +88,77 @@ test("DOM, Canvas, and Pretext stream heights agree within tolerance", async ({ 
   );
 
   expect(result.tokenCount).toBe(40);
+  expect(result.perTokenSpreadPx).toHaveLength(40);
+  expect(result.heightSeries.dom).toHaveLength(40);
+  expect(result.heightSeries.canvas).toHaveLength(40);
+  expect(result.heightSeries.pretext).toHaveLength(40);
   expect(result.heights.dom).toBeGreaterThan(0);
-  expect(result.heights.canvas).toBeGreaterThan(0);
-  expect(result.heights.pretext).toBeGreaterThan(0);
   expect(
-    result.spreadPx,
-    `heights=${JSON.stringify(result.heights)} spreadPx=${result.spreadPx}`,
+    result.maxPerTokenSpreadPx,
+    `maxPerTokenSpreadPx=${result.maxPerTokenSpreadPx} final=${JSON.stringify(result.heights)}`,
+  ).toBeLessThanOrEqual(HEIGHT_TOLERANCE_PX);
+  expect(result.spreadPx).toBeLessThanOrEqual(HEIGHT_TOLERANCE_PX);
+});
+
+test("per-token heights agree for fixed-chunk streams at 600px", async ({ page }) => {
+  test.setTimeout(STREAM_SMOKE_TIMEOUT_MS);
+  await page.goto(PATH);
+  await waitForBenchApi(page);
+
+  const result = await page.evaluate(() =>
+    window.__bench!.probeStreamHeights({
+      tokenCount: 40,
+      widthPx: 600,
+      seed: 20261213,
+      chunkMode: "fixed",
+      fixedChunkSize: 4,
+    }),
+  );
+
+  expect(result.tokenCount).toBe(40);
+  expect(result.chunkMode).toBe("fixed");
+  expect(
+    result.maxPerTokenSpreadPx,
+    `maxPerTokenSpreadPx=${result.maxPerTokenSpreadPx} final=${JSON.stringify(result.heights)}`,
+  ).toBeLessThanOrEqual(HEIGHT_TOLERANCE_PX);
+});
+
+test("per-token heights agree on narrow width with emergency word breaks", async ({ page }) => {
+  test.setTimeout(STREAM_SMOKE_TIMEOUT_MS);
+  await page.goto(PATH);
+  await waitForBenchApi(page);
+
+  // Explicit long-word BPE chunks at 50px force overflow-wrap:break-word cuts.
+  const result = await page.evaluate(() =>
+    window.__bench!.probeStreamHeights({
+      widthPx: 50,
+      seed: 20261213,
+      chunkMode: "bpe-like",
+      tokens: [
+        "aaaa",
+        "aaaa",
+        "aaaa",
+        "aaaa",
+        "aaaa",
+        " ",
+        "bbbb",
+        "bbbb",
+        "bbbb",
+        "bbbb",
+        "\n",
+        "cccc",
+        "cccc",
+        "cccc",
+      ],
+    }),
+  );
+
+  expect(result.tokenCount).toBe(14);
+  expect(result.widthPx).toBe(50);
+  // More than one line: emergency break / wrap actually fired.
+  expect(result.heights.pretext).toBeGreaterThan(24);
+  expect(
+    result.maxPerTokenSpreadPx,
+    `maxPerTokenSpreadPx=${result.maxPerTokenSpreadPx} series=${JSON.stringify(result.heightSeries)}`,
   ).toBeLessThanOrEqual(HEIGHT_TOLERANCE_PX);
 });

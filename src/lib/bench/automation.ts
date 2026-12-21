@@ -171,8 +171,9 @@ export type BenchApi = {
     vocabularySize?: number;
   }): Promise<BulkHeightProbeRow[]>;
   /**
-   * Stream height cross-check for e2e (same fixture tokens through DOM / Canvas /
-   * Pretext). Throws if this page did not install a stream height probe.
+   * Stream height cross-check for e2e (same tokens through DOM / Canvas /
+   * Pretext, including per-token series). Throws if this page did not install
+   * a stream height probe.
    */
   probeStreamHeights(opts?: {
     tokenCount?: number;
@@ -180,6 +181,7 @@ export type BenchApi = {
     seed?: number;
     chunkMode?: StreamChunkMode;
     fixedChunkSize?: number;
+    tokens?: readonly string[];
   }): Promise<StreamHeightProbeResult>;
 };
 
@@ -210,6 +212,7 @@ export type BenchAdapter = {
     seed?: number;
     chunkMode?: StreamChunkMode;
     fixedChunkSize?: number;
+    tokens?: readonly string[];
   }) => Promise<StreamHeightProbeResult>;
 };
 

@@ -16,6 +16,10 @@ export const streamDomStrategy: StreamStrategy = {
     const widthPx = opts?.widthPx ?? 600;
 
     const el = createBenchDomElement("", font, { widthPx });
+    // Match Pretext 1.0 paint guidance / default prepare(): overflow-wrap
+    // break-word so an overlong word breaks between graphemes instead of
+    // overflowing on one line (CSS default is normal).
+    el.style.overflowWrap = "break-word";
     // Replace the empty textContent node with an explicit Text node so every
     // token uses appendData rather than rebuilding the DOM subtree.
     while (el.firstChild) el.removeChild(el.firstChild);

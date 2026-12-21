@@ -571,40 +571,63 @@ export type StreamHeightProbeResult = {
   chunkMode: StreamChunkMode;
   /** Final bubble height after the last token, per strategy. */
   heights: Record<StreamStrategyName, number>;
-  /** max(heights) - min(heights). */
+  /** max(heights) - min(heights) after the last token. */
   spreadPx: number;
+  /**
+   * Height after every token `0..N-1`, per strategy. Same length as
+   * `perTokenSpreadPx`. Lets callers catch mid-stream divergences that later
+   * converge at the final height.
+   */
+  heightSeries: Record<StreamStrategyName, number[]>;
+  /** Per-token max-min across the three strategies. */
+  perTokenSpreadPx: number[];
+  /** max(perTokenSpreadPx). */
+  maxPerTokenSpreadPx: number;
 };
 
-/**
- * Correctness probe for e2e: stream the same fixture tokens through DOM,
- * Canvas, and Pretext and return final bubble heights. Callers assert the
- * three heights agree within a small tolerance under Inter 4.1.
- */
-export async function probeStreamHeights(opts?: {
+export type StreamHeightProbeOpts = {
   tokenCount?: number;
   widthPx?: number;
   seed?: number;
   chunkMode?: StreamChunkMode;
   fixedChunkSize?: number;
   font?: string;
-}): Promise<StreamHeightProbeResult> {
-  const tokenCount = opts?.tokenCount ?? 40;
+  /**
+   * When set, stream these tokens instead of generating a fixture. Useful for
+   * narrow-width emergency-break cases with explicit long words.
+   */
+  tokens?: readonly string[];
+};
+
+/**
+ * Correctness probe for e2e: stream the same tokens through DOM, Canvas, and
+ * Pretext and return both final and per-token bubble heights. Callers assert
+ * the three series agree within a small tolerance under Inter 4.1.
+ */
+export async function probeStreamHeights(
+  opts?: StreamHeightProbeOpts,
+): Promise<StreamHeightProbeResult> {
   const widthPx = opts?.widthPx ?? 600;
   const seed = opts?.seed ?? STREAM_FIXTURE_DEFAULTS.seed;
   const chunkMode = opts?.chunkMode ?? STREAM_FIXTURE_DEFAULTS.mode;
   const fixedChunkSize = opts?.fixedChunkSize ?? STREAM_FIXTURE_DEFAULTS.fixedChunkSize;
   const font = opts?.font ?? BENCH_FONT;
 
-  const fixture = streamFixture({
-    seed,
-    mode: chunkMode,
-    fixedChunkSize,
-    tokenCount,
-  });
+  const tokens = opts?.tokens
+    ? [...opts.tokens]
+    : streamFixture({
+        seed,
+        mode: chunkMode,
+        fixedChunkSize,
+        tokenCount: opts?.tokenCount ?? 40,
+      }).tokens;
+  const tokenCount = tokens.length;
 
   await ensureBenchFont(font);
 
+  const heightSeries = {} as Record<StreamStrategyName, number[]>;
   const heights = {} as Record<StreamStrategyName, number>;
+
   for (const name of STREAM_STRATEGY_NAMES) {
     const strategy = streamStrategyMap[name];
     if (!strategy) {
@@ -612,27 +635,48 @@ export async function probeStreamHeights(opts?: {
     }
     applyColdCache(name, clearCache);
     const handle = await strategy.createStream({ font, widthPx });
+    const series = new Array<number>(tokenCount);
     let height = 0;
     try {
-      for (const token of fixture.tokens) {
-        height = handle.appendToken(token);
+      for (let i = 0; i < tokenCount; i++) {
+        height = handle.appendToken(tokens[i]!);
+        series[i] = height;
       }
     } finally {
       handle.teardown?.();
     }
+    heightSeries[name] = series;
     heights[name] = height;
+  }
+
+  const perTokenSpreadPx = new Array<number>(tokenCount);
+  let maxPerTokenSpreadPx = 0;
+  for (let i = 0; i < tokenCount; i++) {
+    let min = Number.POSITIVE_INFINITY;
+    let max = Number.NEGATIVE_INFINITY;
+    for (const name of STREAM_STRATEGY_NAMES) {
+      const h = heightSeries[name]![i]!;
+      if (h < min) min = h;
+      if (h > max) max = h;
+    }
+    const spread = max - min;
+    perTokenSpreadPx[i] = spread;
+    if (spread > maxPerTokenSpreadPx) maxPerTokenSpreadPx = spread;
   }
 
   const values = STREAM_STRATEGY_NAMES.map((name) => heights[name]!);
   const spreadPx = Math.max(...values) - Math.min(...values);
 
   return {
-    tokenCount: fixture.tokens.length,
+    tokenCount,
     widthPx,
     seed,
     chunkMode,
     heights,
     spreadPx,
+    heightSeries,
+    perTokenSpreadPx,
+    maxPerTokenSpreadPx,
   };
 }
 

@@ -7,6 +7,8 @@ import {
   appendTokenToWrap,
   createIncrementalWrapState,
   incrementalLineCount,
+  packOverflowingWord,
+  segmentGraphemes,
   streamCanvasStrategy,
 } from "./stream-canvas";
 import { streamDomStrategy } from "./stream-dom";
@@ -61,7 +63,7 @@ describe("incremental canvas wrap", () => {
   const spaceW = 4;
   const width = 40;
 
-  it("matches wrapWords after each BPE-like mid-word token", () => {
+  it("matches wrapWords after each BPE-like mid-word token when no word overflows", () => {
     const state = createIncrementalWrapState({
       maxWidthPx: width,
       spaceWidthPx: spaceW,
@@ -98,27 +100,66 @@ describe("incremental canvas wrap", () => {
     expect(incrementalLineCount(state)).toBe(0);
   });
 
-  it("puts each oversized word on its own line", () => {
+  it("breaks an oversized word across lines by grapheme (overflow-wrap:break-word)", () => {
+    // 8px/char, max 50 → 6 chars/line (48px). 10 chars → 2 lines (6+4).
     const state = createIncrementalWrapState({
       maxWidthPx: 50,
       spaceWidthPx: spaceW,
       measureWord: measure,
     });
-    const text = "aaaaaaaaaa bbbbbbbbbb";
-    for (const token of text.split(/(?<=\s)|(?=\s)/).filter(Boolean)) {
-      appendTokenToWrap(state, token);
-    }
-    expect(incrementalLineCount(state)).toBe(wrapWords(text, 50, measure, spaceW));
+    appendTokenToWrap(state, "aaaaaaaaaa");
     expect(incrementalLineCount(state)).toBe(2);
+    expect(packOverflowingWord("aaaaaaaaaa", 50, measure)).toEqual({
+      innerCompletedLines: 1,
+      lastLineWidth: 32,
+    });
+  });
+
+  it("breaks when mid-word BPE chunks push a word past widthPx", () => {
+    const state = createIncrementalWrapState({
+      maxWidthPx: 50,
+      spaceWidthPx: spaceW,
+      measureWord: measure,
+    });
+    // 5 chars = 40px fits one line.
+    appendTokenToWrap(state, "aaaaa");
+    expect(incrementalLineCount(state)).toBe(1);
+    // +3 chars = 64px → emergency break to 2 lines (6+2).
+    appendTokenToWrap(state, "aaa");
+    expect(incrementalLineCount(state)).toBe(2);
+    // Grow further → still 2 lines until a third is needed (12 chars → 6+6).
+    appendTokenToWrap(state, "aaaa");
+    expect(incrementalLineCount(state)).toBe(2);
+    appendTokenToWrap(state, "a");
+    expect(incrementalLineCount(state)).toBe(3);
+  });
+
+  it("soft-wraps before emergency-breaking when prior words share the line", () => {
+    const state = createIncrementalWrapState({
+      maxWidthPx: 50,
+      spaceWidthPx: spaceW,
+      measureWord: measure,
+    });
+    // "hi" = 16px, then a 10-char word that cannot fit with space (16+4+80).
+    appendTokenToWrap(state, "hi aaaaaaaaaa");
+    // First line: "hi"; then the long word breaks into two lines → 3 total.
+    expect(incrementalLineCount(state)).toBe(3);
+  });
+});
+
+describe("segmentGraphemes", () => {
+  it("splits ASCII into single-character graphemes", () => {
+    expect(segmentGraphemes("ab")).toEqual(["a", "b"]);
   });
 });
 
 describe("streamDomStrategy", () => {
   it("appends via Text.appendData and reads offsetHeight each token", async () => {
     const handle = await streamDomStrategy.createStream({ widthPx: 320 });
-    const el = document.body.querySelector("div");
+    const el = document.body.querySelector("div") as HTMLDivElement;
     expect(el).toBeTruthy();
-    const textNode = el!.firstChild as Text;
+    expect(el.style.overflowWrap).toBe("break-word");
+    const textNode = el.firstChild as Text;
     expect(textNode).toBeInstanceOf(Text);
 
     const appendData = vi.spyOn(textNode, "appendData");
@@ -184,7 +225,7 @@ describe("streamCanvasStrategy", () => {
     }
   });
 
-  it("agrees with wrapWords on a BPE-like token sequence", async () => {
+  it("agrees with wrapWords on a BPE-like token sequence when words fit", async () => {
     const widthPx = 64;
     const measure = (s: string) => s.length * 8;
     const spaceW = 4;
@@ -204,6 +245,16 @@ describe("streamCanvasStrategy", () => {
           wrapWords(accumulated, widthPx, measure, spaceW) * BENCH_LINE_HEIGHT_PX;
         expect(height).toBe(expected);
       }
+    } finally {
+      handle.teardown?.();
+    }
+  });
+
+  it("emergency-breaks a narrow long word into multiple line heights", async () => {
+    const handle = await streamCanvasStrategy.createStream({ widthPx: 50 });
+    try {
+      // 10 * 8 = 80px > 50 → 2 lines.
+      expect(handle.appendToken("aaaaaaaaaa")).toBe(2 * BENCH_LINE_HEIGHT_PX);
     } finally {
       handle.teardown?.();
     }
@@ -240,7 +291,6 @@ describe("streamPretextStrategy", () => {
     const clearSpy = vi.fn();
     clearStreamPretextCache(clearSpy);
     expect(clearSpy).toHaveBeenCalledTimes(1);
-    // Default path hits the real Pretext clearCache without throwing.
     clearStreamPretextCache();
   });
 
@@ -262,7 +312,7 @@ describe("streamPretextStrategy", () => {
 });
 
 describe("stream strategy height parity (happy-dom / stubbed canvas)", () => {
-  it("canvas incremental height matches wrapWords for the same stub metrics", async () => {
+  it("canvas incremental height matches wrapWords for fitting words", async () => {
     const widthPx = 80;
     const measure = (s: string) => s.length * 8;
     const spaceW = 4;
@@ -300,9 +350,29 @@ describe("stream strategy height parity (happy-dom / stubbed canvas)", () => {
         canvasH = canvas.appendToken(token);
         pretextH = pretext.appendToken(token);
       }
-      // Under the length*8 stub, both use the same segment widths for ASCII words.
       expect(canvasH).toBe(pretextH);
       expect(canvasH % BENCH_LINE_HEIGHT_PX).toBe(0);
+    } finally {
+      canvas.teardown?.();
+      pretext.teardown?.();
+    }
+  });
+
+  it("pretext and canvas agree per token on a narrow overflowing word under the stub", async () => {
+    const widthPx = 50;
+    const measure = (s: string) => s.length * 8;
+    installCanvas2dStub(measure);
+    clearStreamPretextCache();
+
+    const tokens = ["aaaa", "aaaa", "aa"];
+    const canvas = await streamCanvasStrategy.createStream({ widthPx });
+    const pretext = await streamPretextStrategy.createStream({ widthPx });
+    try {
+      for (const token of tokens) {
+        const canvasH = canvas.appendToken(token);
+        const pretextH = pretext.appendToken(token);
+        expect(canvasH).toBe(pretextH);
+      }
     } finally {
       canvas.teardown?.();
       pretext.teardown?.();

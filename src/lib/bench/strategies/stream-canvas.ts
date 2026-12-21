@@ -2,27 +2,42 @@ import { BENCH_FONT, BENCH_LINE_HEIGHT_PX } from "../font";
 import type { StreamStrategy } from "./stream-types";
 
 /**
+ * Split `text` into extended grapheme clusters. Matches Pretext's emergency
+ * overflow-wrap:break-word cuts (grapheme boundaries, not code units).
+ */
+export function segmentGraphemes(text: string): string[] {
+  if (typeof Intl !== "undefined" && "Segmenter" in Intl) {
+    const segmenter = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+    return [...segmenter.segment(text)].map((part) => part.segment);
+  }
+  return [...text];
+}
+
+/**
  * Incremental greedy word-wrap state for streaming canvas measurement.
  *
- * Preserves completed lines and only remeasures / rewraps from the active
- * trailing word. Whitespace (spaces, tabs, newlines) ends the current word;
- * mid-word BPE chunks grow the active word in place. Semantics match
- * `wrapWords` / `wrapWordList` for the same accumulated text under
- * white-space:normal (newlines collapse to word separators, not blank lines).
+ * Preserves completed lines before the active word and only remeasures /
+ * rewraps that trailing word. Whitespace (spaces, tabs, newlines) ends the
+ * current word. Mid-word BPE chunks grow the active word in place, then the
+ * word is re-placed from its checkpoint (including emergency grapheme breaks
+ * when it exceeds `maxWidthPx`, matching Pretext / CSS overflow-wrap:break-word).
  */
 export type IncrementalWrapState = {
   maxWidthPx: number;
   spaceWidthPx: number;
   measureWord: (word: string) => number;
-  /** Finished lines before the active line. 0 until the first word is placed. */
+  /** Finished lines that no longer change when the active word grows. */
   completedLineCount: number;
-  /** Width of the active line, including the active word when placed. */
+  /** Width of the active (last) line after placing the active word. */
   lineWidth: number;
-  /** How many words currently sit on the active line (including active). */
+  /** How many words sit on the active line after placing the active word. */
   wordsOnLine: number;
+  /** Layout checkpoint taken when the active word began. */
+  completedBeforeActive: number;
+  lineWidthBeforeActive: number;
+  wordsBeforeActive: number;
   /** Trailing word under construction (may grow across BPE tokens). */
   activeWord: string;
-  activeWordWidth: number;
   /** True after whitespace; the next non-whitespace starts a new word. */
   afterWhitespace: boolean;
 };
@@ -39,54 +54,114 @@ export function createIncrementalWrapState(input: {
     completedLineCount: 0,
     lineWidth: 0,
     wordsOnLine: 0,
+    completedBeforeActive: 0,
+    lineWidthBeforeActive: 0,
+    wordsBeforeActive: 0,
     activeWord: "",
-    activeWordWidth: 0,
     afterWhitespace: true,
   };
 }
 
-/** Line count matching wrapWordList for the text appended so far. */
+/** Line count for the text appended so far (0 when empty / whitespace-only). */
 export function incrementalLineCount(state: IncrementalWrapState): number {
   if (state.wordsOnLine === 0 && state.activeWord.length === 0) return 0;
   return state.completedLineCount + 1;
 }
 
 /**
- * Place or update the active word on the current line. When growing a word
- * that was already placed, subtract the old width and re-check the wrap.
+ * Place `word` from a cleared line start, breaking on grapheme boundaries when
+ * it exceeds maxWidth (overflow-wrap:break-word emergency path).
+ * Returns completed lines consumed inside the word (not counting the last frag)
+ * and the last fragment width.
  */
-function placeOrUpdateActiveWord(state: IncrementalWrapState, previousWidth: number): void {
-  const wordWidth = state.activeWordWidth;
-
-  if (state.wordsOnLine === 0) {
-    // First word on this line (and possibly the whole stream).
-    state.lineWidth = wordWidth;
-    state.wordsOnLine = 1;
-    return;
+export function packOverflowingWord(
+  word: string,
+  maxWidthPx: number,
+  measureWord: (word: string) => number,
+): { innerCompletedLines: number; lastLineWidth: number } {
+  const wordWidth = measureWord(word);
+  if (wordWidth <= maxWidthPx) {
+    return { innerCompletedLines: 0, lastLineWidth: wordWidth };
   }
 
-  if (previousWidth === 0) {
-    // New word after whitespace: try to keep it on the current line.
-    const next = state.lineWidth + state.spaceWidthPx + wordWidth;
-    if (next > state.maxWidthPx) {
-      state.completedLineCount += 1;
-      state.lineWidth = wordWidth;
-      state.wordsOnLine = 1;
+  const graphemes = segmentGraphemes(word);
+  let innerCompletedLines = 0;
+  let lineWidth = 0;
+  let graphemesOnLine = 0;
+
+  for (const grapheme of graphemes) {
+    const advance = measureWord(grapheme);
+    if (graphemesOnLine > 0 && lineWidth + advance > maxWidthPx) {
+      innerCompletedLines += 1;
+      lineWidth = advance;
+      graphemesOnLine = 1;
     } else {
-      state.lineWidth = next;
-      state.wordsOnLine += 1;
+      lineWidth += advance;
+      graphemesOnLine += 1;
     }
+  }
+
+  return { innerCompletedLines, lastLineWidth: lineWidth };
+}
+
+/**
+ * Restore the pre-word checkpoint and re-place the entire active word, soft-wrapping
+ * before emergency grapheme breaks (break-word, not anywhere).
+ */
+function relayoutActiveWord(state: IncrementalWrapState): void {
+  let completed = state.completedBeforeActive;
+  let lineWidth = state.lineWidthBeforeActive;
+  let wordsOnLine = state.wordsBeforeActive;
+  const word = state.activeWord;
+
+  if (word.length === 0) {
+    state.completedLineCount = completed;
+    state.lineWidth = lineWidth;
+    state.wordsOnLine = wordsOnLine;
     return;
   }
 
-  // Mid-word growth: replace the previous contribution of this word.
-  state.lineWidth = state.lineWidth - previousWidth + wordWidth;
-  if (state.lineWidth > state.maxWidthPx && state.wordsOnLine > 1) {
-    // Word no longer fits with prior words on this line; wrap it alone.
-    state.completedLineCount += 1;
+  const wordWidth = state.measureWord(word);
+
+  // Soft wrap: prefer moving the whole word to the next line when it does not
+  // fit with prior content. Only then consider mid-word emergency breaks.
+  if (wordsOnLine > 0) {
+    if (lineWidth + state.spaceWidthPx + wordWidth <= state.maxWidthPx) {
+      state.completedLineCount = completed;
+      state.lineWidth = lineWidth + state.spaceWidthPx + wordWidth;
+      state.wordsOnLine = wordsOnLine + 1;
+      return;
+    }
+    completed += 1;
+    lineWidth = 0;
+    wordsOnLine = 0;
+  }
+
+  if (wordWidth <= state.maxWidthPx) {
+    state.completedLineCount = completed;
     state.lineWidth = wordWidth;
     state.wordsOnLine = 1;
+    return;
   }
+
+  const packed = packOverflowingWord(word, state.maxWidthPx, state.measureWord);
+  state.completedLineCount = completed + packed.innerCompletedLines;
+  state.lineWidth = packed.lastLineWidth;
+  state.wordsOnLine = 1;
+}
+
+function beginActiveWord(state: IncrementalWrapState, chunk: string): void {
+  state.completedBeforeActive = state.completedLineCount;
+  state.lineWidthBeforeActive = state.lineWidth;
+  state.wordsBeforeActive = state.wordsOnLine;
+  state.activeWord = chunk;
+  state.afterWhitespace = false;
+  relayoutActiveWord(state);
+}
+
+function growActiveWord(state: IncrementalWrapState, chunk: string): void {
+  state.activeWord += chunk;
+  relayoutActiveWord(state);
 }
 
 /** Append one token into the incremental wrap state. */
@@ -97,36 +172,25 @@ export function appendTokenToWrap(state: IncrementalWrapState, token: string): v
   while (i < token.length) {
     const ch = token[i]!;
     if (/\s/.test(ch)) {
-      // Whitespace ends the active word; further whitespace is a no-op for
-      // white-space:normal (collapsed), but marks that a new word follows.
       if (state.activeWord.length > 0) {
-        // Word is already placed on the line; just clear the builder.
+        // Word is already laid out; clear the builder. Checkpoint for the next
+        // word is the current line state.
         state.activeWord = "";
-        state.activeWordWidth = 0;
       }
       state.afterWhitespace = true;
       i += 1;
       continue;
     }
 
-    // Consume a maximal non-whitespace run from this token.
     let j = i + 1;
     while (j < token.length && !/\s/.test(token[j]!)) j += 1;
     const chunk = token.slice(i, j);
     i = j;
 
     if (state.afterWhitespace || state.activeWord.length === 0) {
-      // Starting a new word (first content, or after whitespace).
-      state.afterWhitespace = false;
-      state.activeWord = chunk;
-      state.activeWordWidth = state.measureWord(chunk);
-      placeOrUpdateActiveWord(state, 0);
+      beginActiveWord(state, chunk);
     } else {
-      // BPE-like mid-word continuation.
-      const previousWidth = state.activeWordWidth;
-      state.activeWord += chunk;
-      state.activeWordWidth = state.measureWord(state.activeWord);
-      placeOrUpdateActiveWord(state, previousWidth);
+      growActiveWord(state, chunk);
     }
   }
 }
@@ -135,7 +199,8 @@ export function appendTokenToWrap(state: IncrementalWrapState, token: string): v
  * Canvas streaming strategy for Experiment 04 (AXV-800).
  *
  * Offscreen Canvas 2D `measureText` with incremental greedy wrap from the
- * last line. Returns `lineCount * BENCH_LINE_HEIGHT_PX`.
+ * last word. Oversized words break on grapheme boundaries (Pretext /
+ * overflow-wrap:break-word). Returns `lineCount * BENCH_LINE_HEIGHT_PX`.
  */
 export const streamCanvasStrategy: StreamStrategy = {
   name: "canvas",
@@ -174,10 +239,12 @@ export const streamCanvasStrategy: StreamStrategy = {
       teardown: () => {
         wordWidths.clear();
         state.activeWord = "";
-        state.activeWordWidth = 0;
         state.completedLineCount = 0;
         state.lineWidth = 0;
         state.wordsOnLine = 0;
+        state.completedBeforeActive = 0;
+        state.lineWidthBeforeActive = 0;
+        state.wordsBeforeActive = 0;
         state.afterWhitespace = true;
         canvas.width = 0;
         canvas.height = 0;

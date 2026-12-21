@@ -7,6 +7,11 @@ import type {
 } from "./bulk-session";
 import type { PageRunRecord } from "./record";
 import type {
+  StreamChunkMode,
+  StreamPageRunRecord,
+  StreamSessionConfig,
+} from "./stream-session";
+import type {
   BulkCacheState,
   BulkScenario,
   BulkStrategyName,
@@ -16,7 +21,12 @@ import {
   BULK_SCENARIOS,
   BULK_STRATEGY_NAMES,
 } from "./strategies/bulk-types";
+import {
+  STREAM_STRATEGY_NAMES,
+  type StreamStrategyName,
+} from "./strategies/stream-types";
 import type { StrategyName } from "./strategies/types";
+import { STREAM_FIXTURE_DEFAULTS } from "./stream-fixtures";
 
 declare global {
   interface Window {
@@ -79,6 +89,25 @@ export type BulkRunOpts = {
   upfrontBudget?: boolean;
 };
 
+/** Stream harness opts (Exp 04 / AXV-799). Exposed on the same window.__bench API. */
+export type StreamRunOpts = {
+  /** Stream lengths N (token counts). Default [100]. */
+  tokenCounts?: number[];
+  strategies?: StreamStrategyName[];
+  /** BPE-like or fixed-chunk control. Default bpe-like. */
+  chunkMode?: StreamChunkMode;
+  fixedChunkSize?: number;
+  widthPx?: number;
+  warmup?: number;
+  maxDurationMs?: number;
+  cooldownMs?: number;
+  font?: string;
+  label?: string;
+  seed?: number;
+  allowTruncation?: boolean;
+  sampleCostMsByKey?: Record<string, number>;
+};
+
 export type BenchStatus = "idle" | "running" | "done" | "error";
 
 export type BenchProgress = { done: number; total: number; current: string | null };
@@ -96,7 +125,7 @@ export type BenchApi = {
   experiment: string;
   readonly status: BenchStatus;
   readonly progress: BenchProgress;
-  readonly result: PageRunRecord | BulkPageRunRecord | null;
+  readonly result: PageRunRecord | BulkPageRunRecord | StreamPageRunRecord | null;
   /** Starts a run through the same code path as the UI button. Throws if a run is in progress. */
   run(opts?: RunOpts): Promise<PageRunRecord>;
   /**
@@ -104,6 +133,10 @@ export type BenchApi = {
    * Mac runner can drive bulk without a public Exp 02 article page.
    */
   runBulk(opts?: BulkRunOpts): Promise<BulkPageRunRecord>;
+  /**
+   * Stream harness run (Exp 04 / AXV-799). Throws if this page did not install a stream adapter.
+   */
+  runStream(opts?: StreamRunOpts): Promise<StreamPageRunRecord>;
   /**
    * Bulk canary only (Mac runner). Batches measureAll walls so p50 stays >0 on
    * coarse timers. Timed bulk cells stay batchSize 1. Throws if unavailable.
@@ -120,7 +153,7 @@ export type BenchApi = {
    */
   estimateBulkBudgets(opts?: BulkRunOpts): Promise<CellBudgetAssessment[]>;
   /** Resolves with the next finished record (or the last one if already done). Rejects on a failed run. */
-  whenDone(): Promise<PageRunRecord | BulkPageRunRecord>;
+  whenDone(): Promise<PageRunRecord | BulkPageRunRecord | StreamPageRunRecord>;
   /**
    * After the font gate, measure a sample via the real DOM and canvas bench paths.
    * Used by e2e parity checks. Throws `font-unresolved` when the face did not resolve.
@@ -147,6 +180,10 @@ export type BenchAdapter = {
     opts: BulkRunOpts,
     signals: { onProgress: (progress: BenchProgress) => void },
   ) => Promise<BulkPageRunRecord>;
+  runStream?: (
+    opts: StreamRunOpts,
+    signals: { onProgress: (progress: BenchProgress) => void },
+  ) => Promise<StreamPageRunRecord>;
   runBulkCanary?: (opts?: BulkCanaryOpts) => Promise<BulkCanaryResult>;
   estimateBulkBudgets?: (opts?: BulkRunOpts) => Promise<CellBudgetAssessment[]>;
   probeBulkHeights?: (opts?: {
@@ -163,16 +200,16 @@ export function installBenchApi(
 ): BenchApi {
   let status: BenchStatus = "idle";
   let progress: BenchProgress = { done: 0, total: 0, current: null };
-  let result: PageRunRecord | BulkPageRunRecord | null = null;
+  let result: PageRunRecord | BulkPageRunRecord | StreamPageRunRecord | null = null;
   let lastError: unknown = null;
   let waiters: Array<{
-    resolve: (r: PageRunRecord | BulkPageRunRecord) => void;
+    resolve: (r: PageRunRecord | BulkPageRunRecord | StreamPageRunRecord) => void;
     reject: (e: unknown) => void;
   }> = [];
 
-  async function runExclusive<T extends PageRunRecord | BulkPageRunRecord>(
-    work: () => Promise<T>,
-  ): Promise<T> {
+  async function runExclusive<
+    T extends PageRunRecord | BulkPageRunRecord | StreamPageRunRecord,
+  >(work: () => Promise<T>): Promise<T> {
     if (status === "running") throw new Error("bench: a run is already in progress");
     status = "running";
     progress = { done: 0, total: 0, current: null };
@@ -211,6 +248,13 @@ export function installBenchApi(
       const runBulk = adapter.runBulk;
       return runExclusive(() => runBulk(opts, { onProgress: (p) => { progress = p; } }));
     },
+    async runStream(opts = {}) {
+      if (!adapter.runStream) {
+        throw new Error("bench: runStream is not available on this page");
+      }
+      const runStream = adapter.runStream;
+      return runExclusive(() => runStream(opts, { onProgress: (p) => { progress = p; } }));
+    },
     runBulkCanary(opts = {}) {
       if (!adapter.runBulkCanary) {
         throw new Error("bench: runBulkCanary is not available on this page");
@@ -221,9 +265,11 @@ export function installBenchApi(
     whenDone() {
       if (status === "done" && result) return Promise.resolve(result);
       if (status === "error") return Promise.reject(lastError);
-      return new Promise<PageRunRecord | BulkPageRunRecord>((resolve, reject) => {
-        waiters.push({ resolve, reject });
-      });
+      return new Promise<PageRunRecord | BulkPageRunRecord | StreamPageRunRecord>(
+        (resolve, reject) => {
+          waiters.push({ resolve, reject });
+        },
+      );
     },
     estimateBudgets(opts = {}) {
       return adapter.estimateBudgets(opts);
@@ -355,4 +401,73 @@ export function parseBulkAutoParams(search: string): BulkRunOpts | null {
   if (label) opts.label = label.slice(0, 120);
 
   return opts;
+}
+
+const STREAM_CHUNK_MODES: readonly StreamChunkMode[] = ["bpe-like", "fixed"];
+
+/**
+ * Parses stream auto params: `?auto=1&mode=stream&n=50&strategies=pretext
+ * &chunkMode=bpe-like&warmup=0&label=x`.
+ * Returns null unless `auto=1` and `mode=stream`.
+ */
+export function parseStreamAutoParams(search: string): StreamRunOpts | null {
+  const params = new URLSearchParams(search);
+  if (params.get("auto") !== "1") return null;
+  if (params.get("mode") !== "stream") return null;
+
+  const opts: StreamRunOpts = {};
+
+  const tokenCounts = (params.get("n") ?? params.get("tokenCounts") ?? "")
+    .split(",")
+    .map((token) => positiveInt(token.trim()))
+    .filter((n): n is number => n !== undefined);
+  if (tokenCounts.length > 0) opts.tokenCounts = tokenCounts;
+
+  const strategies = (params.get("strategies") ?? "")
+    .split(",")
+    .map((token) => token.trim())
+    .filter((token): token is StreamStrategyName =>
+      (STREAM_STRATEGY_NAMES as readonly string[]).includes(token),
+    );
+  if (strategies.length > 0) opts.strategies = [...new Set(strategies)];
+
+  const chunkMode = params.get("chunkMode") ?? params.get("chunk");
+  if (chunkMode && (STREAM_CHUNK_MODES as readonly string[]).includes(chunkMode)) {
+    opts.chunkMode = chunkMode as StreamChunkMode;
+  }
+
+  for (const name of [
+    "warmup",
+    "maxDurationMs",
+    "cooldownMs",
+    "widthPx",
+    "seed",
+    "fixedChunkSize",
+  ] as const) {
+    const value = positiveInt(params.get(name));
+    if (value !== undefined) opts[name] = value;
+  }
+
+  const label = params.get("label");
+  if (label) opts.label = label.slice(0, 120);
+
+  return opts;
+}
+
+/** Map StreamRunOpts onto StreamSessionConfig (label stays on the harness). */
+export function streamRunOptsToConfig(opts: StreamRunOpts): StreamSessionConfig {
+  return {
+    tokenCounts: opts.tokenCounts,
+    strategies: opts.strategies,
+    chunkMode: opts.chunkMode ?? STREAM_FIXTURE_DEFAULTS.mode,
+    fixedChunkSize: opts.fixedChunkSize,
+    widthPx: opts.widthPx,
+    warmup: opts.warmup,
+    maxDurationMs: opts.maxDurationMs,
+    cooldownMs: opts.cooldownMs,
+    font: opts.font,
+    seed: opts.seed,
+    allowTruncation: opts.allowTruncation,
+    sampleCostMsByKey: opts.sampleCostMsByKey,
+  };
 }

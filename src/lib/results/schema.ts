@@ -149,6 +149,70 @@ export const PageRunRecordSchema = z
     if (Date.parse(page.finishedAt) < Date.parse(page.startedAt)) {
       ctx.addIssue({ code: "custom", message: "finishedAt is before startedAt" });
     }
+
+    // Exp 04 stream (AXV-799): when mode is stream, require token-axis fields.
+    const mode = (page.config as { mode?: unknown }).mode;
+    if (mode === "stream") {
+      for (const cell of page.cells) {
+        const streamCell = cell as {
+          key: string;
+          tokenIndexes?: unknown;
+          cumulativeMs?: unknown;
+          frameBudgetExceedances?: unknown;
+          frameBudgetMs?: unknown;
+          nSamples: number;
+        };
+        if (!Array.isArray(streamCell.tokenIndexes)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `stream cell ${streamCell.key} requires tokenIndexes`,
+          });
+        } else if (streamCell.tokenIndexes.length !== streamCell.nSamples) {
+          ctx.addIssue({
+            code: "custom",
+            message: `stream cell ${streamCell.key}: tokenIndexes.length must equal nSamples`,
+          });
+        }
+        if (
+          typeof streamCell.cumulativeMs !== "number" &&
+          streamCell.cumulativeMs !== null
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            message: `stream cell ${streamCell.key} requires cumulativeMs`,
+          });
+        }
+        if (
+          typeof streamCell.frameBudgetExceedances !== "number" &&
+          streamCell.frameBudgetExceedances !== null
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            message: `stream cell ${streamCell.key} requires frameBudgetExceedances`,
+          });
+        }
+        if (typeof streamCell.frameBudgetMs !== "number") {
+          ctx.addIssue({
+            code: "custom",
+            message: `stream cell ${streamCell.key} requires frameBudgetMs`,
+          });
+        }
+      }
+      for (const fixture of page.fixtures) {
+        if (fixture.generator !== "streamFixture") {
+          ctx.addIssue({
+            code: "custom",
+            message: `stream fixture ${fixture.id} must use generator streamFixture`,
+          });
+        }
+        if (typeof (fixture as { hash?: unknown }).hash !== "string") {
+          ctx.addIssue({
+            code: "custom",
+            message: `stream fixture ${fixture.id} requires hash`,
+          });
+        }
+      }
+    }
   });
 
 export const RUN_KINDS = ["smoke", "benchmark", "calibration", "exploratory"] as const;

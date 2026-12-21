@@ -3,6 +3,7 @@ import {
   installBenchApi,
   parseAutoParams,
   parseBulkAutoParams,
+  parseStreamAutoParams,
   type BenchAdapter,
   type BenchApi,
 } from "./automation";
@@ -147,6 +148,28 @@ describe("runBulk on installBenchApi", () => {
     expect(api.status).toBe("done");
     const budgets = await api.estimateBulkBudgets({ paragraphCounts: [10] });
     expect(budgets[0]?.key).toBe("canvas-first-render-n10");
+  });
+});
+
+describe("parseStreamAutoParams", () => {
+  it("returns null unless auto=1 and mode=stream", () => {
+    expect(parseStreamAutoParams("?auto=1")).toBeNull();
+    expect(parseStreamAutoParams("?auto=1&mode=bulk")).toBeNull();
+  });
+
+  it("parses n, strategies, and chunkMode", () => {
+    expect(
+      parseStreamAutoParams(
+        "?auto=1&mode=stream&n=50,100&strategies=pretext&chunkMode=fixed&fixedChunkSize=4&warmup=1&label=stream",
+      ),
+    ).toEqual({
+      tokenCounts: [50, 100],
+      strategies: ["pretext"],
+      chunkMode: "fixed",
+      fixedChunkSize: 4,
+      warmup: 1,
+      label: "stream",
+    });
   });
 });
 

@@ -1,6 +1,6 @@
 /**
- * CLI config for `pnpm bench:run` (Exp 01 single-text and Exp 02 bulk).
- * Pure helpers so unit tests can cover both modes without WebdriverIO.
+ * CLI config for `pnpm bench:run` (Exp 01 single-text, Exp 02 bulk, Exp 04 stream).
+ * Pure helpers so unit tests can cover each mode without WebdriverIO.
  */
 import { BULK_CELL_WALL_CAP_MS } from "../../src/lib/bench/bulk-sampling";
 import type { BulkCacheState, BulkScenario, BulkStrategyName } from "../../src/lib/bench/strategies/bulk-types";
@@ -9,14 +9,30 @@ import {
   BULK_SCENARIOS,
   BULK_STRATEGY_NAMES,
 } from "../../src/lib/bench/strategies/bulk-types";
+import type { StreamChunkMode } from "../../src/lib/bench/stream-fixtures";
+import { STREAM_CELL_WALL_CAP_MS } from "../../src/lib/bench/stream-sampling";
+import { streamCellKey } from "../../src/lib/bench/stream-session";
+import {
+  STREAM_STRATEGY_NAMES,
+  type StreamStrategyName,
+} from "../../src/lib/bench/strategies/stream-types";
 import type { BrowserName } from "./types";
 
-export type BenchMode = "single" | "bulk";
+export type BenchMode = "single" | "bulk" | "stream";
 
 export const DEFAULT_SINGLE_STRATEGIES = ["dom", "canvas", "pretext"] as const;
 export const DEFAULT_BULK_STRATEGIES: readonly BulkStrategyName[] = [...BULK_STRATEGY_NAMES];
 export const DEFAULT_BULK_SCENARIOS: readonly BulkScenario[] = [...BULK_SCENARIOS];
 export const DEFAULT_BULK_PARAGRAPH_COUNTS = [10, 100] as const;
+
+/** Smoke / small Mac stream campaigns (matches e2e stream harness N). */
+export const DEFAULT_STREAM_SMOKE_TOKEN_COUNTS = [20] as const;
+/** Benchmark stream campaigns when `--n` is omitted. */
+export const DEFAULT_STREAM_TOKEN_COUNTS = [50, 100] as const;
+export const DEFAULT_STREAM_STRATEGIES: readonly StreamStrategyName[] = [...STREAM_STRATEGY_NAMES];
+export const STREAM_CHUNK_MODES: readonly StreamChunkMode[] = ["bpe-like", "fixed"];
+/** Bulk canary paragraph count used as the stream-mode machine bookend. */
+export const STREAM_CANARY_PARAGRAPH_COUNT = 10;
 
 export const ALL_BROWSERS: BrowserName[] = ["chrome", "firefox", "safari"];
 
@@ -56,6 +72,24 @@ export type BulkPageOpts = {
   upfrontBudget?: boolean;
 };
 
+/** Opts for window.__bench.runStream (Exp 04). */
+export type StreamPageOpts = {
+  tokenCounts: number[];
+  strategies: StreamStrategyName[];
+  chunkMode: StreamChunkMode;
+  fixedChunkSize?: number;
+  widthPx?: number;
+  warmup: number;
+  /** Omit so resolveStreamDurationBudget decides. */
+  maxDurationMs?: number;
+  cooldownMs: number;
+  font?: string;
+  label?: string;
+  seed?: number;
+  allowTruncation?: boolean;
+  sampleCostMsByKey?: Record<string, number>;
+};
+
 export function parseBrowsers(raw: string | undefined): BrowserName[] {
   if (!raw) return [...ALL_BROWSERS];
   const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
@@ -79,7 +113,8 @@ export function parseNumberList(raw: string | undefined, fallback: number[]): nu
 export function parseBenchMode(raw: string | undefined): BenchMode {
   if (raw === undefined || raw === "" || raw === "single") return "single";
   if (raw === "bulk") return "bulk";
-  throw new Error(`unknown --mode ${raw}; expected single or bulk`);
+  if (raw === "stream") return "stream";
+  throw new Error(`unknown --mode ${raw}; expected single, bulk, or stream`);
 }
 
 export function parseBulkScenarios(raw: string | undefined): BulkScenario[] {
@@ -110,6 +145,35 @@ export function parseBulkCacheState(raw: string | undefined): BulkCacheState {
     return raw as BulkCacheState;
   }
   throw new Error(`unknown cache mode ${raw}; expected cold or warm`);
+}
+
+export function parseStreamStrategies(raw: string | undefined): StreamStrategyName[] {
+  if (!raw) return [...DEFAULT_STREAM_STRATEGIES];
+  const parts = raw.split(",").map((s) => s.trim()).filter(Boolean);
+  for (const p of parts) {
+    if (!(STREAM_STRATEGY_NAMES as readonly string[]).includes(p)) {
+      throw new Error(`unknown stream strategy ${p}`);
+    }
+  }
+  return [...new Set(parts)] as StreamStrategyName[];
+}
+
+export function parseStreamChunkMode(raw: string | undefined): StreamChunkMode {
+  if (raw === undefined || raw === "") return "bpe-like";
+  if ((STREAM_CHUNK_MODES as readonly string[]).includes(raw)) {
+    return raw as StreamChunkMode;
+  }
+  throw new Error(`unknown --chunk-mode ${raw}; expected bpe-like or fixed`);
+}
+
+/** Default `--n` token counts for stream smoke vs benchmark. */
+export function defaultStreamTokenCounts(
+  kind: "smoke" | "exploratory" | "benchmark" | "calibration",
+): number[] {
+  if (kind === "smoke" || kind === "exploratory") {
+    return [...DEFAULT_STREAM_SMOKE_TOKEN_COUNTS];
+  }
+  return [...DEFAULT_STREAM_TOKEN_COUNTS];
 }
 
 /**
@@ -144,6 +208,7 @@ export function flagPresent(argv: string[], name: string): boolean {
 
 export function benchPageUrl(origin: string, mode: BenchMode, experiment: string): string {
   if (mode === "bulk") return `${origin}/bench/bulk`;
+  if (mode === "stream") return `${origin}/bench/stream`;
   return `${origin}/experiments/${experiment}`;
 }
 
@@ -242,6 +307,37 @@ export function buildBulkCanaryOpts(input: {
   };
 }
 
+/** Opts for window.__bench.runStream (Exp 04 Mac runner). */
+export function buildStreamMainOpts(input: {
+  tokenCounts: number[];
+  strategies: StreamStrategyName[];
+  chunkMode: StreamChunkMode;
+  fixedChunkSize?: number;
+  warmup: number;
+  maxDurationMs?: number;
+  cooldownMs: number;
+  allowTruncation: boolean;
+  sampleCostMsByKey?: Record<string, number>;
+  seed: number;
+  label: string;
+}): StreamPageOpts {
+  return {
+    tokenCounts: input.tokenCounts,
+    strategies: input.strategies,
+    chunkMode: input.chunkMode,
+    ...(input.fixedChunkSize !== undefined ? { fixedChunkSize: input.fixedChunkSize } : {}),
+    warmup: input.warmup,
+    ...(input.maxDurationMs !== undefined ? { maxDurationMs: input.maxDurationMs } : {}),
+    cooldownMs: input.cooldownMs,
+    allowTruncation: input.allowTruncation,
+    ...(input.sampleCostMsByKey && Object.keys(input.sampleCostMsByKey).length > 0
+      ? { sampleCostMsByKey: input.sampleCostMsByKey }
+      : {}),
+    seed: input.seed,
+    label: input.label,
+  };
+}
+
 /** Static plan keys for Exp 01 when --sample-cost-ms is set. */
 export function singlePlanKeys(lengths: number[]): string[] {
   return lengths.flatMap((len) => DEFAULT_SINGLE_STRATEGIES.map((strategy) => `${strategy}-${len}`));
@@ -259,6 +355,21 @@ export function bulkPlanKeys(
       for (const n of paragraphCounts) {
         keys.push(`${strategy}-${scenario}-n${n}`);
       }
+    }
+  }
+  return keys;
+}
+
+/** Static plan keys for stream when --sample-cost-ms is set (strategy × N × chunkMode). */
+export function streamPlanKeys(
+  tokenCounts: number[],
+  strategies: readonly StreamStrategyName[],
+  chunkMode: StreamChunkMode,
+): string[] {
+  const keys: string[] = [];
+  for (const strategy of strategies) {
+    for (const n of tokenCounts) {
+      keys.push(streamCellKey(strategy, chunkMode, n));
     }
   }
   return keys;
@@ -284,6 +395,10 @@ export function bulkSampleCostsForRun(
  * Bulk mode estimates every cell once in Node before `runBulk`, then
  * `runBulkSession` estimates again per cell (handoff / wall cap). Count both
  * passes so the WebdriverIO script deadline cannot cut off a legitimate run.
+ *
+ * Stream mode estimates inside each cell (no separate Node estimate pass), so
+ * one pass against STREAM_CELL_WALL_CAP_MS is enough. Canary bookends add
+ * overhead covered by the fixed 120 s slack.
  */
 export function slotDeadlineMs(input: {
   mode: BenchMode;
@@ -293,7 +408,9 @@ export function slotDeadlineMs(input: {
   const perCell =
     input.mode === "bulk"
       ? Math.max(input.maxDurationMs ?? BULK_CELL_WALL_CAP_MS, BULK_CELL_WALL_CAP_MS)
-      : (input.maxDurationMs ?? 60_000);
+      : input.mode === "stream"
+        ? Math.max(input.maxDurationMs ?? STREAM_CELL_WALL_CAP_MS, STREAM_CELL_WALL_CAP_MS)
+        : (input.maxDurationMs ?? 60_000);
   const estimatePasses = input.mode === "bulk" ? 2 : 1;
   return input.cellCount * estimatePasses * (perCell + 15_000) + 120_000;
 }

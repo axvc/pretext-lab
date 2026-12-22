@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
-import { planCampaign } from "./campaign";
+import {
+  createManifest,
+  planCampaign,
+  planStreamWorkCells,
+  streamCampaignConfig,
+} from "./campaign";
 
 describe("planCampaign", () => {
   it("includes every (browser, repeat) pair", () => {
@@ -18,5 +23,57 @@ describe("planCampaign", () => {
     expect(a.map((s) => `${s.browser}:${s.repeat}`).join(",")).not.toEqual(
       c.map((s) => `${s.browser}:${s.repeat}`).join(","),
     );
+  });
+});
+
+describe("stream campaign axes (AXV-801)", () => {
+  it("planStreamWorkCells covers strategy × N", () => {
+    expect(planStreamWorkCells([20, 50], ["dom", "pretext"])).toEqual([
+      { strategy: "dom", tokenCount: 20 },
+      { strategy: "dom", tokenCount: 50 },
+      { strategy: "pretext", tokenCount: 20 },
+      { strategy: "pretext", tokenCount: 50 },
+    ]);
+  });
+
+  it("rejects empty axes", () => {
+    expect(() => planStreamWorkCells([], ["pretext"])).toThrow(/tokenCounts/);
+    expect(() => planStreamWorkCells([20], [])).toThrow(/strategies/);
+  });
+
+  it("streamCampaignConfig stores N × strategy × browser product metadata", () => {
+    const slots = planCampaign(["chrome", "firefox", "safari"], 1, 7);
+    const config = streamCampaignConfig({
+      tokenCounts: [20],
+      strategies: ["dom", "canvas", "pretext"],
+      chunkMode: "bpe-like",
+      warmup: 0,
+      maxDurationMs: null,
+      cooldownMs: 500,
+      betweenRunsMs: 30_000,
+      headless: false,
+      browsers: ["chrome", "firefox", "safari"],
+      repeats: 1,
+    });
+    const manifest = createManifest({
+      campaignId: "smoke-stream-test",
+      seed: 7,
+      kind: "smoke",
+      config,
+      slots,
+    });
+    expect(manifest.slots).toHaveLength(3);
+    expect(manifest.config).toMatchObject({
+      mode: "stream",
+      experiment: "04-streaming-harness",
+      tokenCounts: [20],
+      strategies: ["dom", "canvas", "pretext"],
+      chunkMode: "bpe-like",
+      workCells: 3,
+      browsers: ["chrome", "firefox", "safari"],
+      repeats: 1,
+    });
+    // Full campaign product: 3 browsers × 1 repeat × 3 work cells = 9 timed cells.
+    expect(manifest.slots.length * (manifest.config.workCells as number)).toBe(9);
   });
 });

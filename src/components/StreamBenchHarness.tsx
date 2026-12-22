@@ -6,6 +6,7 @@ import {
   type BenchApi,
   type StreamRunOpts,
 } from "@/lib/bench/automation";
+import { runBulkCanary } from "@/lib/bench/bulk-session";
 import { collectPageEnv } from "@/lib/bench/env";
 import { probeDomCanvasParity } from "@/lib/bench/font";
 import { errorMessage } from "@/lib/bench/session";
@@ -26,9 +27,11 @@ const defaultOpts: Required<Pick<StreamRunOpts, "tokenCounts" | "strategies" | "
 };
 
 /**
- * Minimal bench-only entry for the streaming harness (AXV-799 / AXV-800).
+ * Minimal bench-only entry for the streaming harness (AXV-799 / AXV-800 / AXV-801).
  * Not a public Exp 04 article: exposes window.__bench.runStream for Mac / e2e,
  * and RunExport so a small-N Chrome run can download schema-valid JSON.
+ * Also exposes runBulkCanary so the Mac runner can reuse Exp 02 bookends on
+ * the same /bench/stream page without dual-URL navigation.
  */
 export function StreamBenchHarness() {
   const apiRef = useRef<BenchApi | null>(null);
@@ -49,6 +52,8 @@ export function StreamBenchHarness() {
       },
       probeTextWidths: (sample) => probeDomCanvasParity(sample),
       probeStreamHeights: (opts) => probeStreamHeights(opts),
+      // Same bulk canary as /bench/bulk: machine bookends for Mac stream campaigns.
+      runBulkCanary: async (opts = {}) => runBulkCanary(opts),
       runStream: async (opts, signals) => {
         setStatus("running");
         setLastError(null);

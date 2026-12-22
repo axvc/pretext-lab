@@ -6,17 +6,18 @@ description: How experiments in this lab are run, measured, and reported.
 
 # Methodology
 
-This page documents how Experiment 01 and [Experiment 02](/experiments/02-bulk)
-were run. The test machine for Experiment 01 was a Mac mini (2024) with an
-Apple M4 chip and 16 GB of memory, running:
+This page documents how Experiment 01, [Experiment 02](/experiments/02-bulk),
+and Experiment 04 streaming runs were measured. The test machine for
+Experiment 01 was a Mac mini (2024) with an Apple M4 chip and 16 GB of
+memory, running:
 - macOS Tahoe 26.3
 - Chrome 148.0.7778.97 (arm64 native)
 - Firefox 150.0.1
 - Safari (system, build current at the time of measurement)
 
-Experiment 02 publishable runs used a real consumer Mac mini M4 on a later
-OS and browser set; those versions are recorded in each run JSON and in
-`notes/calibration.md` Stage 2.
+Experiment 02 and Experiment 04 publishable runs used a consumer Mac mini M4
+on a later OS and browser set; those versions are recorded in each run JSON
+and in `notes/calibration.md` Stage 2.
 
 Runs are performed with no other foreground applications open beyond
 the benchmark page itself.
@@ -292,6 +293,96 @@ Publishable bulk runs go through the Mac runner acceptance path:
   stay within **15%** (`CAMPAIGN_MAX_CV_PCT`), except cells below the
   timer-resolution floor (`20 × timerPrecisionMs`).
 
+## Streaming measurement
+
+Experiment 04 measures the cost of growing one chat bubble token by token.
+Publishable campaigns live under `results/runs/04-streaming-harness/`. The
+primary bpe-like dataset is `exp04-stream-bpe2-20261222` (9 of 9 accepted).
+The fixed-chunk control is `exp04-stream-fixed-20261222` (9 of 9 accepted).
+The morning bpe-like campaign `exp04-stream-bpe-20261222` stays on disk with
+6 accepted runs and rejected evidence; it is not the primary series.
+
+### What a streaming sample is
+
+One sample is **one token append plus a height recalculation** at a fixed
+bubble width (600px), with `batchSize: 1`. `samples[i]` is the wall time of
+token index `i`. The cell is a single pass over N tokens; it is not re-run
+for percentile depth the way bulk re-measures the same N paragraphs.
+
+`cumulativeMs` is the sum of those per-token walls for the cell. Figures that
+need one number per (browser, strategy, N) take the **median of
+`cumulativeMs` across k = 3 repeats**.
+
+### Append model per approach
+
+Each strategy implements the same handle: append one token, return the
+bubble height in CSS pixels.
+
+- **DOM**: append to a live text node with `appendData`, then read
+  `offsetHeight` (forces a synchronous reflow).
+- **Canvas**: incremental greedy word-wrap with `measureText`, including
+  emergency grapheme breaks that match `overflow-wrap: break-word`.
+- **Pretext**: on every token, re-`prepare` the accumulated text and
+  `layout()` at the bubble width (the AXV-797 probe model).
+
+The comparison is fair because every approach pays for the work required to
+answer "what is the bubble height after this token?" on the same fixture,
+font, and width. It does not claim to model a full chat UI.
+
+### Chunk distribution and control mode
+
+Two chunk modes share the same token counts (N = 250, 1000, 2000) and seed
+(`20261213`):
+
+- **`bpe-like`**: variable 1-8 character pieces with length weights peaking
+  at 2-4 characters, space-prefixed subwords, and standalone punctuation.
+- **`fixed` (fixed-4)**: equal 4-character slices of the same underlying
+  generator text.
+
+At N = 2000, `fixed-4` produces 8000 characters versus 5058 for `bpe-like`
+(+58%). Chunk shape and total character length cannot be separated in this
+dataset. Cross-mode timing gaps track that length difference; they are not
+evidence for chunk-shape effects alone.
+
+### Frame-budget reference lines
+
+`16.67 ms` is one frame at 60 fps (`1000 / 60`). `8.33 ms` is one frame at
+120 fps. Exceedances count tokens **strictly greater than** the configured
+`frameBudgetMs` (default 16.67 ms). A sample of exactly 16.67 ms stays inside
+budget.
+
+These lines are layout-timing references only. The metric excludes paint,
+composite, network, scrolling, and any work outside the timed
+append-plus-height call.
+
+### Run controls and caveats
+
+Publishable stream runs use the same Mac runner acceptance path as bulk:
+
+- **k = 3** repeats per browser.
+- **Canary drift** at most 10% between session start and end canaries.
+- **Idle gate** before launch (and a stored post-launch sample).
+- Rejected morning runs stay on record: Firefox canary rejects in
+  `exp04-stream-bpe-20261222`, plus a Safari idle-gate failure kept under
+  gitignored local evidence (not a run JSON).
+
+Browser timer resolution matters for per-token series. Chrome reports about
+**0.1 ms**; Safari and Firefox report **1 ms**. Per-token p50 on Safari and
+Firefox therefore reads as 0 or 1 ms (the timer step), not a trustworthy
+sub-millisecond latency. Chrome is the readable sub-ms panel; Safari and
+Firefox panels mark the 1 ms floor.
+
+`pnpm results:compare` compares per-token `summary.p50`. In stream mode those
+p50 values sit at or below the timer step, so every cell is
+`below-resolution` or inconclusive. Stream conclusions use `cumulativeMs` and
+pooled per-token samples instead. Do not treat a stream `results:compare`
+report as a cross-strategy ranking.
+
+Empirical log-log slopes of median `cumulativeMs` from N = 250 to 2000 on the
+primary bpe-like campaign are about 1.19-1.52 for Pretext, 0.93-1.80 for DOM,
+and 0.74-0.87 for Canvas. That is faster-than-linear growth for Pretext and
+DOM in some browsers, not pure O(N²).
+
 ## Out of scope (for now)
 
 This lab measures layout-related operation costs across browsers. It
@@ -299,14 +390,19 @@ does **not** currently measure:
 
 - Bundle-size impact of the libraries under test
 - Memory pressure under sustained load, or allocation / heap profiling
-  during bulk passes
-- GPU, paint, composite, or frame-budget costs (timed work is layout
-  measurement and arithmetic / canvas measureText paths, not paint)
+  during bulk or stream passes
+- GPU, paint, composite, or scrolling costs (timed work is layout
+  measurement, arithmetic, and canvas `measureText` paths, not paint).
+  Stream figures report layout append cost against 16.67 ms / 8.33 ms
+  reference lines; they do not measure displayed frame time.
+- Network delivery of tokens, or end-to-end chat UI latency
 - Resetting browser engine font or layout caches (DOM cold/warm cannot
   flush those; only Pretext and Canvas caches are under harness control)
 - Server-side rendering and hydration paths
 - Mobile devices (any kind)
 - Accessibility-tree integrity
+- Stream lengths above N = 2000, or machines other than the test machine
+  used for the committed campaigns
 
 These boundaries are explicit so readers can decide whether the numbers
 here are load-bearing for their use case. Some of them may come into

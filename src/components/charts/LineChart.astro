@@ -1,5 +1,5 @@
 ---
-import type { LineChartProps, MarkerShape, SeriesPoint } from "./types";
+import type { LineChartProps, MarkerShape, ReferenceLine, SeriesPoint } from "./types";
 import {
   logTicks,
   makeScale,
@@ -35,6 +35,7 @@ const {
   width = 720,
   height = 420,
   annotations = [],
+  referenceLines = [],
 } = Astro.props;
 
 // Extra right pad leaves room for annotation labels inside narrow panels.
@@ -138,6 +139,65 @@ const renderedSeries = series.map((s) => ({
   segments: segmentsFor(s.points),
   plotted: s.points.filter((p): p is SeriesPoint & { y: number } => p.y !== null),
 }));
+
+function inDomain(value: number, domain: readonly [number, number]): boolean {
+  const lo = Math.min(domain[0], domain[1]);
+  const hi = Math.max(domain[0], domain[1]);
+  return value >= lo && value <= hi;
+}
+
+type RenderedReference = {
+  line: ReferenceLine;
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+  labelX: number;
+  labelY: number;
+  clipped: boolean;
+};
+
+const renderedReferences: RenderedReference[] = [];
+for (const line of referenceLines) {
+  const axis = line.axis ?? "y";
+  if (axis === "y") {
+    const clipped = !inDomain(line.value, yDomain);
+    if (clipped && !line.labelWhenClipped) continue;
+    const y = clipped
+      ? line.value > yDomain[1]
+        ? PAD.top + 10
+        : PAD.top + plotH - 10
+      : ys(line.value);
+    renderedReferences.push({
+      line,
+      x1: PAD.left,
+      y1: y,
+      x2: width - PAD.right,
+      y2: y,
+      labelX: width - PAD.right - 4,
+      labelY: y - 4,
+      clipped,
+    });
+  } else {
+    const clipped = !inDomain(line.value, xDomain);
+    if (clipped && !line.labelWhenClipped) continue;
+    const x = clipped
+      ? line.value > xDomain[1]
+        ? PAD.left + plotW - 10
+        : PAD.left + 10
+      : xs(line.value);
+    renderedReferences.push({
+      line,
+      x1: x,
+      y1: PAD.top,
+      x2: x,
+      y2: height - PAD.bottom,
+      labelX: x + 4,
+      labelY: PAD.top + 12,
+      clipped,
+    });
+  }
+}
 ---
 
 <svg
@@ -261,6 +321,35 @@ const renderedSeries = series.map((s) => ({
       </text>
     )
   }
+
+  <g class="line-chart__reference-lines">
+    {
+      renderedReferences.map(({ line, x1, y1, x2, y2, labelX, labelY, clipped }) => (
+        <g>
+          {!clipped && (
+            <line
+              x1={x1}
+              y1={y1}
+              x2={x2}
+              y2={y2}
+              stroke={line.color ?? "var(--color-dim)"}
+              stroke-width={1}
+              stroke-dasharray={dashArrayFor(line.lineStyle ?? "dashed")}
+            />
+          )}
+          <text
+            x={labelX}
+            y={labelY}
+            text-anchor="end"
+            class="line-chart__reference-label"
+            fill={line.color ?? "var(--color-muted)"}
+          >
+            {line.label}
+          </text>
+        </g>
+      ))
+    }
+  </g>
 
   <g class="line-chart__series">
     {
@@ -410,7 +499,8 @@ const renderedSeries = series.map((s) => ({
     fill: var(--color-fg);
   }
 
-  .line-chart__annotation-label {
+  .line-chart__annotation-label,
+  .line-chart__reference-label {
     font-family: var(--font-mono);
     font-size: 11px;
     font-feature-settings: "tnum" 1;

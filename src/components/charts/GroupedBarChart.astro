@@ -1,6 +1,7 @@
 ---
 import type { GroupedBarChartProps } from "./types";
 import { makeScale, paddedLinearDomain } from "./lib/scale";
+import { dashArrayFor } from "./lib/style";
 
 type Props = GroupedBarChartProps;
 
@@ -13,6 +14,7 @@ const {
   width = 320,
   height = 280,
   showYAxisLabels = true,
+  referenceLines = [],
 } = Astro.props;
 
 const PAD = { top: 28, right: 16, bottom: 64, left: 52 } as const;
@@ -89,6 +91,20 @@ const rendered = groups.map((group, gi) => {
     bars,
   };
 });
+
+const yLo = Math.min(yDomain[0], yDomain[1]);
+const yHi = Math.max(yDomain[0], yDomain[1]);
+const renderedReferences = referenceLines
+  .filter((line) => (line.axis ?? "y") === "y" && line.value >= yLo && line.value <= yHi)
+  .map((line) => {
+    const y = ys(line.value);
+    return {
+      line,
+      y,
+      labelX: width - PAD.right - 4,
+      labelY: y - 4,
+    };
+  });
 ---
 
 <svg
@@ -159,6 +175,33 @@ const rendered = groups.map((group, gi) => {
     )
   }
 
+  <g class="grouped-bar-chart__reference-lines">
+    {
+      renderedReferences.map(({ line, y, labelX, labelY }) => (
+        <g>
+          <line
+            x1={PAD.left}
+            y1={y}
+            x2={width - PAD.right}
+            y2={y}
+            stroke={line.color ?? "var(--color-dim)"}
+            stroke-width={1}
+            stroke-dasharray={dashArrayFor(line.lineStyle ?? "dashed")}
+          />
+          <text
+            x={labelX}
+            y={labelY}
+            text-anchor="end"
+            class="grouped-bar-chart__reference-label"
+            fill={line.color ?? "var(--color-muted)"}
+          >
+            {line.label}
+          </text>
+        </g>
+      ))
+    }
+  </g>
+
   <g class="grouped-bar-chart__bars">
     {
       rendered.map((group) => (
@@ -215,7 +258,8 @@ const rendered = groups.map((group, gi) => {
   }
 
   .grouped-bar-chart__tick-label,
-  .grouped-bar-chart__group-label {
+  .grouped-bar-chart__group-label,
+  .grouped-bar-chart__reference-label {
     font-family: var(--font-mono);
     font-size: 11px;
     font-feature-settings: "tnum" 1;

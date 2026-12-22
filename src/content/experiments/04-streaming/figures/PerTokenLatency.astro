@@ -1,0 +1,285 @@
+---
+import LineChart from "@/components/charts/LineChart.astro";
+import type { LineStyle, MarkerShape, ReferenceLine, Series } from "@/components/charts/types";
+import {
+  dashArrayFor,
+  MARKER_HALF_SIZE_PX,
+  MARKER_RADIUS_PX,
+} from "@/components/charts/lib/style";
+import {
+  EXP04_BROWSERS,
+  EXP04_FRAME_BUDGET_MS,
+  EXP04_PRIMARY_CAMPAIGN_ID,
+  EXP04_RUNS_PER_BROWSER,
+  EXP04_STRATEGIES,
+  pointsForPerToken,
+  type Exp04Browser,
+  type Exp04Strategy,
+} from "@/lib/figures/exp04-measured";
+import { loadExp04PerToken } from "@/lib/figures/load-exp04";
+
+/** Primary figure N: longest stream cell in the matrix. */
+const TOKEN_COUNT = 2000;
+
+const measured = loadExp04PerToken(EXP04_PRIMARY_CAMPAIGN_ID, { tokenCount: TOKEN_COUNT });
+
+const CANVAS_SERIES_COLOR = "#d9c8a8";
+const SERIES_STROKE_WIDTH = 1.5;
+const PANEL_WIDTH_PX = 240;
+const PANEL_HEIGHT_PX = 320;
+const LEGEND_SWATCH_WIDTH_PX = 40;
+const LEGEND_SWATCH_HEIGHT_PX = 12;
+const LEGEND_LINE_Y_PX = LEGEND_SWATCH_HEIGHT_PX / 2;
+const LEGEND_LINE_INSET_PX = 2;
+
+/** Chrome sub-ms rise stays readable; 16.67 ms is noted off-scale. */
+const CHROME_Y_DOMAIN: [number, number] = [0, 2];
+const CHROME_Y_TICKS = [0, 0.5, 1, 1.5, 2];
+/** Safari / Firefox: room for the 1 ms timer floor and coarser steps. */
+const COARSE_Y_DOMAIN: [number, number] = [0, 4];
+const COARSE_Y_TICKS = [0, 1, 2, 3, 4];
+
+const X_DOMAIN: [number, number] = [0, TOKEN_COUNT];
+const X_TICKS = [0, 500, 1000, 1500, 2000];
+
+type StrategyStyle = {
+  label: string;
+  color: string;
+  lineStyle: LineStyle;
+  marker?: MarkerShape;
+};
+
+const STRATEGY_STYLE: Record<Exp04Strategy, StrategyStyle> = {
+  pretext: {
+    label: "pretext",
+    color: "var(--color-accent)",
+    lineStyle: "solid",
+  },
+  dom: {
+    label: "dom",
+    color: "var(--color-fg)",
+    lineStyle: "dashed",
+  },
+  canvas: {
+    label: "canvas",
+    color: CANVAS_SERIES_COLOR,
+    lineStyle: "dashdot",
+  },
+};
+
+function seriesForBrowser(browser: Exp04Browser): Series[] {
+  return EXP04_STRATEGIES.map((strategy) => {
+    const style = STRATEGY_STYLE[strategy];
+    const points = pointsForPerToken(measured, {
+      browser,
+      strategy,
+      tokenCount: TOKEN_COUNT,
+    }).map((point) => ({
+      x: point.tokenIndex + 1,
+      y: point.latencyMs,
+    }));
+    return {
+      id: `${browser}-${strategy}`,
+      label: style.label,
+      color: style.color,
+      lineStyle: style.lineStyle,
+      strokeWidth: SERIES_STROKE_WIDTH,
+      points,
+    };
+  });
+}
+
+function referencesForBrowser(browser: Exp04Browser): ReferenceLine[] {
+  if (browser === "Chrome") {
+    return [
+      {
+        value: EXP04_FRAME_BUDGET_MS,
+        label: "16.67 ms frame (off scale)",
+        color: "var(--color-muted)",
+        lineStyle: "dotted",
+        labelWhenClipped: true,
+      },
+    ];
+  }
+  return [
+    {
+      value: 1,
+      label: "1 ms timer floor",
+      color: "var(--color-muted)",
+      lineStyle: "dashed",
+    },
+  ];
+}
+
+const panels = EXP04_BROWSERS.map((browser) => ({
+  browser,
+  series: seriesForBrowser(browser),
+  referenceLines: referencesForBrowser(browser),
+  yDomain: browser === "Chrome" ? CHROME_Y_DOMAIN : COARSE_Y_DOMAIN,
+  yTicks: browser === "Chrome" ? CHROME_Y_TICKS : COARSE_Y_TICKS,
+}));
+
+const legendItems = EXP04_STRATEGIES.map((strategy) => ({
+  strategy,
+  ...STRATEGY_STYLE[strategy],
+}));
+
+const legendSwatchViewBox = `0 0 ${LEGEND_SWATCH_WIDTH_PX} ${LEGEND_SWATCH_HEIGHT_PX}`;
+const legendLineX1 = LEGEND_LINE_INSET_PX;
+const legendLineX2 = LEGEND_SWATCH_WIDTH_PX - LEGEND_LINE_INSET_PX;
+const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
+---
+
+<figure class="per-token-latency">
+  <div class="per-token-latency__legend" aria-label="Strategy legend">
+    {
+      legendItems.map((item) => (
+        <div class="per-token-latency__legend-item">
+          <svg
+            class="per-token-latency__legend-swatch"
+            viewBox={legendSwatchViewBox}
+            aria-hidden="true"
+          >
+            <line
+              x1={legendLineX1}
+              y1={LEGEND_LINE_Y_PX}
+              x2={legendLineX2}
+              y2={LEGEND_LINE_Y_PX}
+              stroke={item.color}
+              stroke-width={SERIES_STROKE_WIDTH}
+              stroke-dasharray={dashArrayFor(item.lineStyle)}
+            />
+            {
+              item.marker === "circle" ? (
+                <circle
+                  cx={legendMarkerCx}
+                  cy={LEGEND_LINE_Y_PX}
+                  r={MARKER_RADIUS_PX}
+                  fill={item.color}
+                />
+              ) : item.marker === "square" ? (
+                <rect
+                  x={legendMarkerCx - MARKER_HALF_SIZE_PX}
+                  y={LEGEND_LINE_Y_PX - MARKER_HALF_SIZE_PX}
+                  width={MARKER_HALF_SIZE_PX * 2}
+                  height={MARKER_HALF_SIZE_PX * 2}
+                  fill={item.color}
+                />
+              ) : null
+            }
+          </svg>
+          <span>{item.label}</span>
+        </div>
+      ))
+    }
+  </div>
+
+  <div class="per-token-latency__panels">
+    {
+      panels.map((panel) => (
+        <div class="per-token-latency__panel">
+          <LineChart
+            title={panel.browser}
+            series={panel.series}
+            xScale="linear"
+            yScale="linear"
+            xLabel="token index"
+            yLabel="per-token cost (ms)"
+            xDomain={X_DOMAIN}
+            yDomain={panel.yDomain}
+            xTicks={[...X_TICKS]}
+            yTicks={[...panel.yTicks]}
+            referenceLines={panel.referenceLines}
+            showYAxisLabels={true}
+            width={PANEL_WIDTH_PX}
+            height={PANEL_HEIGHT_PX}
+          />
+        </div>
+      ))
+    }
+  </div>
+
+  <figcaption class="per-token-latency__caption">
+    <p class="per-token-latency__source">
+      Campaign {EXP04_PRIMARY_CAMPAIGN_ID}: median of {EXP04_RUNS_PER_BROWSER} accepted
+      runs per browser on a consumer Mac mini M4. N = {TOKEN_COUNT} tokens, chunkMode
+      bpe-like, k = {EXP04_RUNS_PER_BROWSER} repeats. Each point is the median wall time of
+      one append-plus-height sample at that stream position. Chrome uses a 0.1 ms timer;
+      Safari and Firefox use a 1 ms timer, so their per-token values sit on the timer step
+      (0 or 1 ms). The Chrome Y-axis stops at 2 ms so the rise
+      from about 0.1 to 0.7 ms (Pretext) and 0.2 to 0.4 ms (DOM) stays readable; the 16.67
+      ms (60 fps) frame budget is far above that scale. Empty points mean no samples.
+      Values come from committed records in
+      <a href="https://github.com/axvc/pretext-lab/tree/main/results/runs/04-streaming-harness"
+        >results/runs/04-streaming-harness</a
+      >.
+    </p>
+  </figcaption>
+</figure>
+
+<style>
+  .per-token-latency {
+    margin: 1.5rem 0 2.5rem;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .per-token-latency__legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 18px;
+    margin-bottom: 18px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1;
+    color: var(--color-muted);
+  }
+
+  .per-token-latency__legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .per-token-latency__legend-swatch {
+    width: 40px;
+    height: 12px;
+    flex: 0 0 auto;
+  }
+
+  .per-token-latency__panels {
+    display: flex;
+    gap: 24px;
+    width: 100%;
+  }
+
+  .per-token-latency__panel {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .per-token-latency__caption {
+    margin-top: 14px;
+    color: var(--color-muted);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  .per-token-latency__source {
+    margin: 0;
+  }
+
+  .per-token-latency__source a {
+    color: var(--color-fg);
+    text-underline-offset: 2px;
+  }
+
+  @media (max-width: 720px) {
+    .per-token-latency__panels {
+      flex-direction: column;
+      gap: 12px;
+    }
+  }
+</style>

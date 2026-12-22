@@ -5,6 +5,36 @@ Add entries with `pnpm results:log`, not by hand.
 
 <!-- entries: newest first, never edited; a correction is a new entry -->
 
+## 2026-12-22 23:16 MSK - Exp 04 stream bpe-like re-run on main 662d3f3 (campaign exp04-stream-bpe2-20261222)
+- Goal: Re-run the Exp 04 bpe-like streaming matrix for AXV-802 after PR #50 landed on main 662d3f3, replacing the incomplete morning bpe-like campaign as the primary bpe-like dataset.
+- Setup: Real consumer Mac mini M4, macOS 27.0.1, Chrome 159.0.8154.113, Firefox 161.0.1, Safari 27.0.1. Headed stock browsers, DevTools closed, idle gate passed for all runs. Production build of main 662d3f3 (gitDirty false, merged PR #50), Pretext 1.0.0, self-hosted Inter 4.1 resolved, seed 20261213, --mode stream --kind benchmark --n 250,1000,2000 --strategies dom,canvas,pretext --chunk-mode bpe-like --repeats 3 --allow-truncation.
+- Runs: 9 (b601 accepted, 02ab accepted, d605 accepted, 1475 accepted, 3c41 accepted, 36b9 accepted, 95d9 accepted, 0cc3 accepted, d520 accepted)
+- Result: 9 of 9 runs accepted (Chrome 3/3, Safari 3/3, Firefox 3/3). 0 truncations, 0 cell errors, 0 frame-budget exceedances above 16.67 ms.
+- Anomalies: None on this campaign. Morning campaign exp04-stream-bpe-20261222 on 4a67cac remains on disk with its rejected Firefox runs and idle-gate failure note; those records are not rewritten.
+- Decision: Accept all 9 evening runs as the primary bpe-like matrix for AXV-802. Keep the morning bpe-like accepted and rejected records unchanged as evidence.
+- Next: Draft the Exp 04 article from these committed records in a separate PR. Do not merge this results PR from an agent.
+
+
+## 2026-12-22 23:16 MSK - Exp 04 stream fixed-4 matrix on main 4a67cac (campaign exp04-stream-fixed-20261222)
+- Goal: Publish the Exp 04 streaming measurement matrix for AXV-802 under chunkMode fixed (equal-slice control; N=250,1000,2000; strategies dom,canvas,pretext; 3 browsers x 3 repeats).
+- Setup: Real consumer Mac mini M4, macOS 27.0.1, Chrome 159.0.8154.113, Firefox 161.0.1, Safari 27.0.1. Headed stock browsers, DevTools closed, idle gate passed for all runs. Production build of main 4a67cac (gitDirty false), Pretext 1.0.0, self-hosted Inter 4.1 resolved, seed 20261213, --mode stream --kind benchmark --n 250,1000,2000 --strategies dom,canvas,pretext --chunk-mode fixed --repeats 3 --allow-truncation.
+- Runs: 9 (8839 accepted, d9d8 accepted, 9256 accepted, 4852 accepted, 622f accepted, 4579 accepted, ed74 accepted, 588b accepted, 199f accepted)
+- Result: 9 of 9 runs accepted (Chrome 3/3, Safari 3/3, Firefox 3/3). 0 truncations, 0 cell errors, 0 frame-budget exceedances above 16.67 ms.
+- Anomalies: None. Canary drift stayed within the 10 percent gate on all browsers.
+- Decision: Accept all 9 runs as the fixed-chunk control campaign for AXV-802.
+- Next: Use with the bpe-like campaigns for the Exp 04 write-up. No article in this results PR.
+
+
+## 2026-12-22 23:16 MSK - Exp 04 stream bpe-like matrix on main 4a67cac (campaign exp04-stream-bpe-20261222)
+- Goal: Publish the Exp 04 streaming measurement matrix for AXV-802 under chunkMode bpe-like (N=250,1000,2000; strategies dom,canvas,pretext; 3 browsers x 3 repeats).
+- Setup: Real consumer Mac mini M4, macOS 27.0.1, Chrome 159.0.8154.113, Firefox 161.0.1, Safari 27.0.1. Headed stock browsers, DevTools closed. Production build of main 4a67cac (gitDirty false), Pretext 1.0.0, self-hosted Inter 4.1 resolved, seed 20261213, --mode stream --kind benchmark --n 250,1000,2000 --strategies dom,canvas,pretext --chunk-mode bpe-like --repeats 3 --allow-truncation.
+- Runs: 8 (4127 accepted, 7754 accepted, 439f accepted, 00eb accepted, e02d accepted, cd7d rejected, abb5 accepted, b4c6 rejected)
+- Result: 6 of 9 slots produced accepted runs (Chrome 3/3, Safari 2/3, Firefox 1/3). 0 truncations, 0 cell errors, 0 frame-budget exceedances above 16.67 ms across committed cells.
+- Anomalies: Safari repeat 1 failed the post-launch idle gate (loadavg1 5.89 >= 4); evidence kept under gitignored results/local/idle-gate-failed/ and is not a run record. Firefox repeats 2 and 3 rejected for canary drift -10.93 percent (cd7d) and -11.02 percent (b4c6), both above the 10 percent gate.
+- Decision: Accept the 6 clean runs. Keep both Firefox canary rejects as rejected evidence. Do not invent missing Safari/Firefox repeats for this campaign.
+- Next: Pair with exp04-stream-fixed-20261222 and the evening bpe-like re-run exp04-stream-bpe2-20261222 on main 662d3f3. Article write-up is a separate issue.
+
+
 ## 2026-12-14 04:50 MSK - AXV-629 Safari warm cache mini-study N=1000 on main 6aeb4b2 (campaign exp02-cache-warm-safari-20261214)
 - Goal: Replace the rejected 2026-12-13 Safari warm runs as the Safari warm data for AXV-629 after the AXV-767 fresh-session end-canary fix.
 - Setup: Real consumer Mac mini M4, macOS 27.0.1, Safari 27.0.1. Headed stock Safari. Production build of main 6aeb4b2 (gitDirty false), seed 20261213 matching Chrome/Firefox warm runs, cacheState=warm, n=1000, first-render and re-layout, strategies dom-batched/dom-thrashed/canvas/pretext, --repeats 1. Idle gate passed. End canary uses a fresh WebDriver session (notes endCanary=fresh-session).

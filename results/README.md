@@ -1,6 +1,6 @@
 # results/
 
-Single home for measured data: Experiment 01 addendum, calibration runs and Experiment 02. There is no second copy of the numbers anywhere else in the repo.
+Single home for measured data: Experiment 01 addendum, calibration runs, Experiment 02, and Experiment 04 streaming matrix runs. There is no second copy of the numbers anywhere else in the repo.
 
 ```
 results/

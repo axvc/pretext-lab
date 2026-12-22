@@ -279,8 +279,10 @@ Publishable bulk runs go through the Mac runner acceptance path:
   `kind=benchmark`.
 - **Canary bookends**: a cheap Canvas canary cell at session start and
   end on fresh pages. Absolute p50 drift may be at most **10%**
-  (`CANARY_MAX_DRIFT_PCT`). The canary batch is grown until p50 clears
-  a timer floor (`max(50 ms, 20 × timerPrecisionMs)`).
+  (`CANARY_MAX_DRIFT_PCT`). Bulk and stream canaries use paragraph
+  count `max(100, min(--n))` (stream: fixed 100; AXV-811). The canary
+  batch is grown until p50 clears a timer floor
+  (`max(50 ms, 20 × timerPrecisionMs)`).
 - **Safari end canary**: for Safari bulk only, the runner closes and
   relaunches a fresh WebDriver session immediately before the end
   canary (recorded as `endCanary=fresh-session` in notes). Fresh-page

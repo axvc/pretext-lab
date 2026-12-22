@@ -121,7 +121,7 @@ describe("stream canary bookends", () => {
       seed: 99,
       label: "canary-start",
     });
-    expect(canaryOpts.paragraphCount).toBe(10);
+    expect(canaryOpts.paragraphCount).toBe(100);
 
     const mainOpts = buildStreamMainOpts({
       tokenCounts: [20],
@@ -143,7 +143,7 @@ describe("stream canary bookends", () => {
       },
       runStartCanary: async () => {
         order.push("canary-start");
-        return { cell: "canvas-first-render-n10-canaryx1000", p50: 55, canaryBatchSize: 1000 };
+        return { cell: "canvas-first-render-n100-canaryx1000", p50: 55, canaryBatchSize: 1000 };
       },
       runMain: async () => {
         order.push("main");
@@ -151,7 +151,7 @@ describe("stream canary bookends", () => {
       },
       runEndCanary: async () => {
         order.push("canary-end");
-        return { cell: "canvas-first-render-n10-canaryx1000", p50: 56, canaryBatchSize: 1000 };
+        return { cell: "canvas-first-render-n100-canaryx1000", p50: 56, canaryBatchSize: 1000 };
       },
     });
 
@@ -205,7 +205,7 @@ describe("stream idle-gate privacy", () => {
     const record = buildRunRecord({
       page: streamPageRecord() as never,
       canary: {
-        cell: "canvas-first-render-n10-canaryx1000",
+        cell: "canvas-first-render-n100-canaryx1000",
         startP50: 55,
         endP50: 56,
       },
@@ -290,7 +290,7 @@ describe("stream idle-gate privacy", () => {
         pretextVersion: "1.0.0",
         url: "http://127.0.0.1:4321/",
       },
-      canary: { cell: "canvas-first-render-n10-canaryx1000", startP50: 55, endP50: 55.5 },
+      canary: { cell: "canvas-first-render-n100-canaryx1000", startP50: 55, endP50: 55.5 },
       campaignId: "smoke-stream-unit",
       notes: "mode=stream",
     });
@@ -299,6 +299,45 @@ describe("stream idle-gate privacy", () => {
     if (parsed.ok) {
       expect(parsed.value.page.config.mode).toBe("stream");
       expect(parsed.value.host.idleGate).not.toHaveProperty("otherCpuProcesses");
+    }
+  });
+
+  it("still accepts legacy n10 canary cell ids from committed runs", () => {
+    const page = streamPageRecord();
+    const wrapped = wrapPageRecord({
+      page: page as never,
+      kind: "smoke",
+      host: {
+        machine: { label: "Mac mini M4" },
+        os: { name: "macOS", version: "15.0" },
+        browser: { name: "Chrome", version: "131.0.0.0", channel: "stock", headless: false },
+        devtools: "closed",
+        idleGate: { status: "passed", rules: ["loadavg1<4"], otherCpuMachinePct: 2 },
+        font: {
+          requested: "Inter",
+          resolved: true,
+          source: "self-hosted",
+          version: "4.1",
+          sha256: "e06f6b1bc553aaea4e4668023ed0ab0a147129c3107f511bc7d03d361b0ae085",
+          widths: { inter: 100, serif: 90, sans: 95, mono: 80 },
+        },
+      },
+      build: {
+        gitSha: "abc1234aaaaaaa",
+        gitDirty: false,
+        branch: "main",
+        buildMode: "prod",
+        pretextVersion: "1.0.0",
+        url: "http://127.0.0.1:4321/",
+      },
+      canary: { cell: "canvas-first-render-n10-canaryx16000", startP50: 78, endP50: 59 },
+      campaignId: "legacy-n10-canary",
+      notes: "mode=stream; pre-AXV-811 canary N",
+    });
+    const parsed = parseRunRecord(wrapped);
+    expect(parsed.ok).toBe(true);
+    if (parsed.ok) {
+      expect(parsed.value.canary?.cell).toBe("canvas-first-render-n10-canaryx16000");
     }
   });
 });
@@ -317,7 +356,7 @@ describe("stream plan vs canary opts", () => {
       seed: 1,
       label: "b",
     });
-    expect(optsA.paragraphCount).toBe(10);
+    expect(optsA.paragraphCount).toBe(100);
     expect(optsA.paragraphCount).toBe(optsB.paragraphCount);
     expect(
       streamPlanKeys([20, 100, 500], ["dom", "canvas", "pretext"], "bpe-like"),

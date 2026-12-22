@@ -92,6 +92,7 @@ import {
   parseStreamChunkMode,
   parseStreamStrategies,
   resolveBulkCacheStateFlag,
+  resolveBulkCanaryParagraphCount,
   singlePlanKeys,
   slotDeadlineMs,
   STREAM_CANARY_PARAGRAPH_COUNT,
@@ -1074,11 +1075,14 @@ Stream chunking:
             let endCanaryFreshSession = false;
 
             if (mode === "bulk" || mode === "stream") {
-              // Bulk and stream reuse the same canary bookends (AXV-764 / AXV-767 / AXV-801).
-              // Stream keeps a fixed bulk canary N so tokenCounts do not change the
-              // machine bookend; main work calls runStream on /bench/stream.
+              // Bulk and stream reuse the same canary bookends (AXV-764 / AXV-767 / AXV-801 / AXV-811).
+              // Bulk floors canary N at CANARY_MIN_PARAGRAPH_COUNT; stream keeps a fixed
+              // bulk canary N so tokenCounts do not change the machine bookend.
+              // Main work calls runStream on /bench/stream.
               const canaryN =
-                mode === "bulk" ? Math.min(...paragraphCounts) : STREAM_CANARY_PARAGRAPH_COUNT;
+                mode === "bulk"
+                  ? resolveBulkCanaryParagraphCount(paragraphCounts)
+                  : STREAM_CANARY_PARAGRAPH_COUNT;
               const canaryOpts = buildBulkCanaryOpts({
                 paragraphCount: canaryN,
                 warmup: mode === "stream" ? Math.max(warmup, 5) : warmup,

@@ -797,11 +797,24 @@ Stream chunking:
       `${cleanupBaseline.profileDirs.length} profile dirs`,
   );
 
-  // caffeinate tied to this process (macOS only)
+  // caffeinate tied to this process (macOS only). -dimsu -w <pid>: -d/-i/-m/-s last until
+  // the watched pid exits; -u can turn an off display on but without -t uses a 5s
+  // UserIsActive timeout (caffeinate(8)). HID idle reset from -u is not verified here.
   let caffeinate: ChildProcess | undefined;
+  let caffeinateStopping = false;
   if (process.platform === "darwin") {
     caffeinate = spawn("caffeinate", ["-dimsu", "-w", String(process.pid)], { stdio: "ignore" });
     trackPid(caffeinate.pid);
+    caffeinate.on("error", (err) => {
+      console.warn(`warn: caffeinate failed to start (${err.message})`);
+    });
+    caffeinate.on("exit", (code, signal) => {
+      if (caffeinateStopping) return;
+      const detail = signal ? `signal ${signal}` : `code ${code ?? "unknown"}`;
+      console.warn(
+        `warn: caffeinate exited early (${detail}); display/system sleep assertions may be gone`,
+      );
+    });
   }
 
   let preview: PreviewHandle | undefined;
@@ -817,6 +830,7 @@ Stream chunking:
       }
     }
     stopChild(preview?.child);
+    caffeinateStopping = true;
     stopChild(caffeinate);
     await killTrackedProcesses();
   };

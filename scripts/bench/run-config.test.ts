@@ -22,6 +22,8 @@ import {
   resolveBulkCacheStateFlag,
   singlePlanKeys,
   slotDeadlineMs,
+  CANARY_MIN_PARAGRAPH_COUNT,
+  resolveBulkCanaryParagraphCount,
   STREAM_CANARY_PARAGRAPH_COUNT,
   streamPlanKeys,
 } from "./run-config";
@@ -141,13 +143,13 @@ describe("bulk plan helpers", () => {
 
   it("buildBulkCanaryOpts targets runBulkCanary (batched walls)", () => {
     const opts = buildBulkCanaryOpts({
-      paragraphCount: 10,
+      paragraphCount: CANARY_MIN_PARAGRAPH_COUNT,
       warmup: 5,
       seed: 7,
       label: "canary",
     });
     expect(opts).toMatchObject({
-      paragraphCount: 10,
+      paragraphCount: 100,
       canaryBatchSize: 1000,
       growBatchToFloor: true,
       iterations: 50,
@@ -155,7 +157,9 @@ describe("bulk plan helpers", () => {
       seed: 7,
       label: "canary",
     });
-    expect(bulkCanaryCellKey(10, 1000)).toBe("canvas-first-render-n10-canaryx1000");
+    expect(bulkCanaryCellKey(100, 1000)).toBe("canvas-first-render-n100-canaryx1000");
+    // Legacy n10 cell ids from committed runs remain valid strings.
+    expect(bulkCanaryCellKey(10, 16000)).toBe("canvas-first-render-n10-canaryx16000");
   });
 
   it("bulkPlanKeys covers strategy × scenario × N", () => {
@@ -220,7 +224,18 @@ describe("stream plan helpers", () => {
   });
 
   it("STREAM_CANARY_PARAGRAPH_COUNT is independent of tokenCounts", () => {
-    expect(STREAM_CANARY_PARAGRAPH_COUNT).toBe(10);
+    expect(STREAM_CANARY_PARAGRAPH_COUNT).toBe(CANARY_MIN_PARAGRAPH_COUNT);
+    expect(STREAM_CANARY_PARAGRAPH_COUNT).toBe(100);
+  });
+
+  it("resolveBulkCanaryParagraphCount floors at CANARY_MIN_PARAGRAPH_COUNT", () => {
+    expect(resolveBulkCanaryParagraphCount([10, 100])).toBe(100);
+    expect(resolveBulkCanaryParagraphCount([10])).toBe(100);
+    expect(resolveBulkCanaryParagraphCount([50, 200])).toBe(100);
+    expect(resolveBulkCanaryParagraphCount([100, 1000])).toBe(100);
+    expect(resolveBulkCanaryParagraphCount([1000])).toBe(1000);
+    expect(resolveBulkCanaryParagraphCount([200, 500])).toBe(200);
+    expect(() => resolveBulkCanaryParagraphCount([])).toThrow(/must not be empty/);
   });
 });
 

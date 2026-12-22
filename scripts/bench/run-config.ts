@@ -31,8 +31,31 @@ export const DEFAULT_STREAM_SMOKE_TOKEN_COUNTS = [20] as const;
 export const DEFAULT_STREAM_TOKEN_COUNTS = [50, 100] as const;
 export const DEFAULT_STREAM_STRATEGIES: readonly StreamStrategyName[] = [...STREAM_STRATEGY_NAMES];
 export const STREAM_CHUNK_MODES: readonly StreamChunkMode[] = ["bpe-like", "fixed"];
+/**
+ * Floor for bulk and stream canary paragraph count (AXV-811).
+ * At N=10 with a large canary batch, Safari can show a mid-run batch-time
+ * step that makes start vs end canary look like false drift after a fresh
+ * end-canary session. At N=100 that step was not observed. Canary p50 values
+ * are not comparable across this floor change; older committed runs may still
+ * record n10 canary cells.
+ */
+export const CANARY_MIN_PARAGRAPH_COUNT = 100;
+
 /** Bulk canary paragraph count used as the stream-mode machine bookend. */
-export const STREAM_CANARY_PARAGRAPH_COUNT = 10;
+export const STREAM_CANARY_PARAGRAPH_COUNT = CANARY_MIN_PARAGRAPH_COUNT;
+
+/**
+ * Bulk canary N: max(CANARY_MIN_PARAGRAPH_COUNT, min(paragraphCounts)).
+ * Stream mode uses STREAM_CANARY_PARAGRAPH_COUNT instead (fixed bookend).
+ */
+export function resolveBulkCanaryParagraphCount(
+  paragraphCounts: readonly number[],
+): number {
+  if (paragraphCounts.length === 0) {
+    throw new Error("resolveBulkCanaryParagraphCount: paragraphCounts must not be empty");
+  }
+  return Math.max(CANARY_MIN_PARAGRAPH_COUNT, Math.min(...paragraphCounts));
+}
 
 export const ALL_BROWSERS: BrowserName[] = ["chrome", "firefox", "safari"];
 

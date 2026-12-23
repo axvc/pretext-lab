@@ -37,6 +37,21 @@ export interface Annotation {
   labelSide?: "left" | "right" | "above" | "below";
 }
 
+/** Horizontal or vertical guide drawn across the plot (frame budgets, timer floors). */
+export interface ReferenceLine {
+  /** Value in data units on the chosen axis. */
+  value: number;
+  label: string;
+  axis?: "x" | "y";
+  color?: string;
+  lineStyle?: LineStyle;
+  /**
+   * When the value falls outside the domain, still place the label at the
+   * near edge of the plot (useful for "16.67 ms off scale" notes).
+   */
+  labelWhenClipped?: boolean;
+}
+
 export interface LineChartProps {
   series: Series[];
   xScale: ScaleType;
@@ -52,6 +67,7 @@ export interface LineChartProps {
   width?: number;
   height?: number;
   annotations?: Annotation[];
+  referenceLines?: ReferenceLine[];
 }
 
 /** One stacked rectangle inside a bar. */
@@ -87,4 +103,6 @@ export interface GroupedBarChartProps {
   width?: number;
   height?: number;
   showYAxisLabels?: boolean;
+  /** Horizontal guides (frame budgets). Values outside the domain are skipped. */
+  referenceLines?: ReferenceLine[];
 }

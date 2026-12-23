@@ -1,0 +1,430 @@
+---
+import GroupedBarChart from "@/components/charts/GroupedBarChart.astro";
+import LineChart from "@/components/charts/LineChart.astro";
+import type {
+  BarGroup,
+  LineStyle,
+  MarkerShape,
+  ReferenceLine,
+  Series,
+} from "@/components/charts/types";
+import {
+  dashArrayFor,
+  MARKER_HALF_SIZE_PX,
+  MARKER_RADIUS_PX,
+} from "@/components/charts/lib/style";
+import {
+  EXP04_BROWSERS,
+  EXP04_FRAME_BUDGET_MS,
+  EXP04_HALF_FRAME_BUDGET_MS,
+  EXP04_PRIMARY_CAMPAIGN_ID,
+  EXP04_RUNS_PER_BROWSER,
+  EXP04_STRATEGIES,
+  pointsForFrameBudget,
+  type Exp04Browser,
+  type Exp04Strategy,
+  type FrameBudgetPoint,
+} from "@/lib/figures/exp04-measured";
+import { loadExp04FrameBudget } from "@/lib/figures/load-exp04";
+
+const TOKEN_COUNT = 2000;
+
+const measured = loadExp04FrameBudget(EXP04_PRIMARY_CAMPAIGN_ID, {
+  tokenCount: TOKEN_COUNT,
+});
+
+const CANVAS_SERIES_COLOR = "#d9c8a8";
+const PANEL_WIDTH_PX = 320;
+const PANEL_HEIGHT_PX = 280;
+const HEADROOM_WIDTH_PX = 240;
+const HEADROOM_HEIGHT_PX = 300;
+const SERIES_STROKE_WIDTH = 2;
+const LEGEND_SWATCH_WIDTH_PX = 40;
+const LEGEND_SWATCH_HEIGHT_PX = 12;
+const LEGEND_LINE_Y_PX = LEGEND_SWATCH_HEIGHT_PX / 2;
+const LEGEND_LINE_INSET_PX = 2;
+
+const STRATEGY_COLOR: Record<Exp04Strategy, string> = {
+  pretext: "var(--color-accent)",
+  dom: "var(--color-fg)",
+  canvas: CANVAS_SERIES_COLOR,
+};
+
+const STRATEGY_LINE: Record<Exp04Strategy, LineStyle> = {
+  pretext: "solid",
+  dom: "dashed",
+  canvas: "dashdot",
+};
+
+const STRATEGY_MARKER: Record<Exp04Strategy, MarkerShape> = {
+  pretext: "circle",
+  dom: "square",
+  canvas: "diamond",
+};
+
+function markerPath(shape: MarkerShape, cx: number, cy: number): string {
+  const size = MARKER_HALF_SIZE_PX;
+  switch (shape) {
+    case "square":
+      return `M${cx - size} ${cy - size} h${size * 2} v${size * 2} h${-size * 2} Z`;
+    case "triangle":
+      return `M${cx} ${cy - size * 1.2} L${cx + size * 1.2} ${cy + size * 0.7} L${cx - size * 1.2} ${cy + size * 0.7} Z`;
+    case "diamond":
+      return `M${cx} ${cy - size * 1.1} L${cx + size * 1.1} ${cy} L${cx} ${cy + size * 1.1} L${cx - size * 1.1} ${cy} Z`;
+    case "circle":
+      return "";
+  }
+}
+
+function formatMs(ms: number): string {
+  if (ms >= 100) return ms.toFixed(0);
+  if (ms >= 10) return ms.toFixed(1);
+  if (ms >= 1) return ms.toFixed(1);
+  return ms.toFixed(2);
+}
+
+function pointFor(
+  browser: Exp04Browser,
+  strategy: Exp04Strategy,
+): FrameBudgetPoint | undefined {
+  return pointsForFrameBudget(measured, { browser, strategy, tokenCount: TOKEN_COUNT })[0];
+}
+
+const cumulativeGroups: BarGroup[] = EXP04_BROWSERS.map((browser) => ({
+  id: browser,
+  label: browser,
+  bars: EXP04_STRATEGIES.map((strategy) => {
+    const point = pointFor(browser, strategy);
+    const value = point?.cumulativeMs ?? 0;
+    return {
+      id: strategy,
+      label: strategy,
+      segments:
+        point?.status === "ok" && point.cumulativeMs !== null
+          ? [
+              {
+                id: "cumulative",
+                label: "cumulative",
+                value,
+                color: STRATEGY_COLOR[strategy],
+                title: `${strategy} ${formatMs(value)} ms`,
+              },
+            ]
+          : [], // truncated / no-samples: no full-N bar
+    };
+  }),
+}));
+
+const cumulativeMax = Math.max(
+  ...measured
+    .map((p) => p.cumulativeMs)
+    .filter((v): v is number => v !== null && v > 0),
+  1,
+);
+const cumulativeYDomain: [number, number] = [0, cumulativeMax * 1.08];
+
+const headroomYValues = measured
+  .flatMap((p) => [p.p99Ms, p.maxMs])
+  .filter((v): v is number => v !== null && v > 0);
+const headroomYMax = Math.max(...headroomYValues, EXP04_FRAME_BUDGET_MS);
+const headroomYDomain: [number, number] = [0.05, headroomYMax * 1.15];
+const headroomYTicks = [0.1, 0.5, 1, 2, 5, 8.33, 16.67].filter(
+  (v) => v >= headroomYDomain[0] && v <= headroomYDomain[1],
+);
+
+// Short in-plot labels: full "16.67 ms (60 fps)" text collides with titles and
+// left ticks on the 240 px headroom panels. Full wording lives under the panels.
+const headroomReferences: ReferenceLine[] = [
+  {
+    value: EXP04_HALF_FRAME_BUDGET_MS,
+    label: "120 fps",
+    color: "var(--color-muted)",
+    lineStyle: "dotted",
+  },
+  {
+    value: EXP04_FRAME_BUDGET_MS,
+    label: "60 fps",
+    color: "var(--color-dim)",
+    lineStyle: "dashed",
+  },
+];
+
+/** Categorical x positions for strategies inside a browser panel. */
+const STRATEGY_X: Record<Exp04Strategy, number> = {
+  canvas: 1,
+  dom: 2,
+  pretext: 3,
+};
+
+function headroomSeries(browser: Exp04Browser): Series[] {
+  const metrics: Array<{ id: "p99" | "max"; label: string; lineStyle: LineStyle }> = [
+    { id: "p99", label: "p99", lineStyle: "solid" },
+    { id: "max", label: "max", lineStyle: "dashed" },
+  ];
+
+  return EXP04_STRATEGIES.flatMap((strategy) => {
+    const point = pointFor(browser, strategy);
+    return metrics.map((metric) => {
+      const y =
+        point?.status === "ok"
+          ? metric.id === "p99"
+            ? point.p99Ms
+            : point.maxMs
+          : null;
+      return {
+        id: `${browser}-${strategy}-${metric.id}`,
+        label: `${strategy} ${metric.label}`,
+        color: STRATEGY_COLOR[strategy],
+        lineStyle: metric.lineStyle,
+        strokeWidth: SERIES_STROKE_WIDTH,
+        marker: STRATEGY_MARKER[strategy],
+        points: [
+          {
+            x: STRATEGY_X[strategy],
+            y,
+            title:
+              y === null
+                ? `${strategy} ${metric.label}: no samples`
+                : `${strategy} ${metric.label} ${formatMs(y)} ms`,
+            markerFill: metric.id === "max" ? ("hollow" as const) : ("solid" as const),
+          },
+        ],
+      };
+    });
+  });
+}
+
+const totalExceedances = measured.reduce((sum, p) => sum + p.exceedances, 0);
+const totalTokens = measured.reduce((sum, p) => sum + p.tokenSamples, 0);
+const exceedancePct =
+  totalTokens > 0 ? ((totalExceedances / totalTokens) * 100).toFixed(0) : "0";
+
+const legendItems = EXP04_STRATEGIES.map((strategy) => ({
+  strategy,
+  color: STRATEGY_COLOR[strategy],
+  lineStyle: STRATEGY_LINE[strategy],
+  marker: STRATEGY_MARKER[strategy],
+}));
+
+const legendSwatchViewBox = `0 0 ${LEGEND_SWATCH_WIDTH_PX} ${LEGEND_SWATCH_HEIGHT_PX}`;
+const legendLineX1 = LEGEND_LINE_INSET_PX;
+const legendLineX2 = LEGEND_SWATCH_WIDTH_PX - LEGEND_LINE_INSET_PX;
+const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
+---
+
+<figure class="frame-budget">
+  <div class="frame-budget__legend" aria-label="Strategy legend">
+    {
+      legendItems.map((item) => (
+        <div class="frame-budget__legend-item">
+          <svg
+            class="frame-budget__legend-swatch"
+            viewBox={legendSwatchViewBox}
+            aria-hidden="true"
+          >
+            <line
+              x1={legendLineX1}
+              y1={LEGEND_LINE_Y_PX}
+              x2={legendLineX2}
+              y2={LEGEND_LINE_Y_PX}
+              stroke={item.color}
+              stroke-width={SERIES_STROKE_WIDTH}
+              stroke-dasharray={dashArrayFor(item.lineStyle)}
+            />
+            {
+              item.marker === "circle" ? (
+                <circle
+                  cx={legendMarkerCx}
+                  cy={LEGEND_LINE_Y_PX}
+                  r={MARKER_RADIUS_PX}
+                  fill={item.color}
+                />
+              ) : (
+                <path
+                  d={markerPath(item.marker, legendMarkerCx, LEGEND_LINE_Y_PX)}
+                  fill={item.color}
+                />
+              )
+            }
+          </svg>
+          <span>{item.strategy}</span>
+        </div>
+      ))
+    }
+    <div class="frame-budget__legend-item">
+      <svg
+        class="frame-budget__legend-swatch"
+        viewBox={legendSwatchViewBox}
+        aria-hidden="true"
+      >
+        <circle
+          cx={legendMarkerCx - 8}
+          cy={LEGEND_LINE_Y_PX}
+          r={MARKER_RADIUS_PX}
+          fill="var(--color-fg)"
+        />
+        <circle
+          cx={legendMarkerCx + 8}
+          cy={LEGEND_LINE_Y_PX}
+          r={MARKER_RADIUS_PX}
+          fill="var(--color-bg, #111)"
+          stroke="var(--color-fg)"
+          stroke-width="1.2"
+        />
+      </svg>
+      <span>p99 solid / max hollow</span>
+    </div>
+  </div>
+
+  <h3 class="frame-budget__subtitle">Cumulative stream cost</h3>
+  <div class="frame-budget__cumulative">
+    <GroupedBarChart
+      title={`N = ${TOKEN_COUNT}`}
+      groups={cumulativeGroups}
+      yLabel="cumulativeMs (ms)"
+      yDomain={cumulativeYDomain}
+      width={PANEL_WIDTH_PX * 2.2}
+      height={PANEL_HEIGHT_PX}
+    />
+  </div>
+
+  <h3 class="frame-budget__subtitle">Per-token headroom</h3>
+  <div class="frame-budget__panels">
+    {
+      EXP04_BROWSERS.map((browser) => (
+        <div class="frame-budget__panel">
+          <LineChart
+            title={browser}
+            series={headroomSeries(browser)}
+            xScale="linear"
+            yScale="log"
+            xLabel="strategy"
+            yLabel="per-token ms"
+            xDomain={[0.5, 3.5]}
+            yDomain={headroomYDomain}
+            xTicks={[1, 2, 3]}
+            yTicks={headroomYTicks}
+            referenceLines={headroomReferences}
+            width={HEADROOM_WIDTH_PX}
+            height={HEADROOM_HEIGHT_PX}
+          />
+          <p class="frame-budget__x-hint" aria-hidden="true">
+            canvas · dom · pretext
+          </p>
+        </div>
+      ))
+    }
+  </div>
+
+  <figcaption class="frame-budget__caption">
+    <p class="frame-budget__source">
+      Campaign {EXP04_PRIMARY_CAMPAIGN_ID}: median of {EXP04_RUNS_PER_BROWSER} accepted
+      runs per browser on a consumer Mac mini M4. N = {TOKEN_COUNT}, chunkMode bpe-like.
+      Cumulative bars are the median of cell <code>cumulativeMs</code> (sum of per-token
+      walls). In this figure, {exceedancePct}% of tokens exceed 16.67 ms
+      ({totalExceedances} of {totalTokens.toLocaleString("en-US")}). The same 0%
+      exceedance holds in every accepted cell across all committed Exp 04 campaigns.
+      Headroom markers are p99 (solid) and max (hollow) over pooled samples from the
+      three repeats, with 8.33 ms (120 fps) and 16.67 ms (60 fps) reference lines. One
+      token in the fixed-4 matrix reached 13 ms (Firefox DOM, N = 1000); it is the only
+      sample above 8.33 ms in the published runs. Data:
+      <a href="https://github.com/axvc/pretext-lab/tree/main/results/runs/04-streaming-harness"
+        >results/runs/04-streaming-harness</a
+      >.
+    </p>
+  </figcaption>
+</figure>
+
+<style>
+  .frame-budget {
+    margin: 1.5rem 0 2.5rem;
+    width: 100%;
+    max-width: 100%;
+  }
+
+  .frame-budget__legend {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 18px;
+    margin-bottom: 18px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1;
+    color: var(--color-muted);
+  }
+
+  .frame-budget__legend-item {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  .frame-budget__legend-swatch {
+    width: 40px;
+    height: 12px;
+    flex: 0 0 auto;
+  }
+
+  .frame-budget__subtitle {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 0.08em;
+    color: var(--color-fg);
+    margin: 1.25rem 0 0.75rem;
+  }
+
+  .frame-budget__cumulative {
+    width: 100%;
+    max-width: 720px;
+  }
+
+  .frame-budget__panels {
+    display: flex;
+    gap: 24px;
+    width: 100%;
+  }
+
+  .frame-budget__panel {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  .frame-budget__x-hint {
+    margin: 0.25rem 0 0;
+    text-align: center;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    color: var(--color-dim);
+  }
+
+  .frame-budget__caption {
+    margin-top: 14px;
+    color: var(--color-muted);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  .frame-budget__source {
+    margin: 0;
+  }
+
+  .frame-budget__source a {
+    color: var(--color-fg);
+    text-underline-offset: 2px;
+  }
+
+  .frame-budget__source code {
+    font-size: 0.95em;
+  }
+
+  @media (max-width: 720px) {
+    .frame-budget__panels {
+      flex-direction: column;
+      gap: 12px;
+    }
+  }
+</style>

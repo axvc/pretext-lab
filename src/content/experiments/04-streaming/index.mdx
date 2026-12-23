@@ -1,0 +1,23 @@
+---
+title: "Streaming chat layouts: per-token cost and frame budget"
+summary: Draft figure host for Experiment 04. Per-token latency and frame-budget charts load from committed stream runs on a consumer Mac mini M4.
+order: 4
+status: draft
+apis: ["layout", "prepare"]
+detail: "N = 250..2000 · 3 browsers · bpe-like + fixed-4"
+---
+
+import PerTokenLatency from "./figures/PerTokenLatency.astro";
+import FrameBudget from "./figures/FrameBudget.astro";
+
+Draft page for Experiment 04 figures (AXV-804, AXV-805). The article write-up is a
+separate issue. Measurement definitions live in
+[Methodology: Streaming measurement](/methodology#streaming-measurement).
+
+## Per-token latency
+
+<PerTokenLatency />
+
+## Frame budget
+
+<FrameBudget />

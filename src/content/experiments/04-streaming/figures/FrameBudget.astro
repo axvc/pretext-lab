@@ -132,16 +132,18 @@ const headroomYTicks = [0.1, 0.5, 1, 2, 5, 8.33, 16.67].filter(
   (v) => v >= headroomYDomain[0] && v <= headroomYDomain[1],
 );
 
+// Short in-plot labels: full "16.67 ms (60 fps)" text collides with titles and
+// left ticks on the 240 px headroom panels. Full wording lives under the panels.
 const headroomReferences: ReferenceLine[] = [
   {
     value: EXP04_HALF_FRAME_BUDGET_MS,
-    label: "8.33 ms (120 fps)",
+    label: "120 fps",
     color: "var(--color-muted)",
     lineStyle: "dotted",
   },
   {
     value: EXP04_FRAME_BUDGET_MS,
-    label: "16.67 ms (60 fps)",
+    label: "60 fps",
     color: "var(--color-dim)",
     lineStyle: "dashed",
   },

@@ -157,6 +157,11 @@ type RenderedReference = {
   clipped: boolean;
 };
 
+/** Keep reference labels clear of the title band (title baseline ≈ 14). */
+const REFERENCE_LABEL_TOP_CLEARANCE_PX = PAD.top + 16;
+const REFERENCE_LABEL_ABOVE_OFFSET_PX = 4;
+const REFERENCE_LABEL_BELOW_OFFSET_PX = 12;
+
 const renderedReferences: RenderedReference[] = [];
 for (const line of referenceLines) {
   const axis = line.axis ?? "y";
@@ -168,6 +173,9 @@ for (const line of referenceLines) {
         ? PAD.top + 10
         : PAD.top + plotH - 10
       : ys(line.value);
+    // Near the top of the plot, put the label below the line so it cannot
+    // collide with a centered panel title (desktop and narrow panels).
+    const labelBelow = !clipped && y < REFERENCE_LABEL_TOP_CLEARANCE_PX;
     renderedReferences.push({
       line,
       x1: PAD.left,
@@ -175,7 +183,9 @@ for (const line of referenceLines) {
       x2: width - PAD.right,
       y2: y,
       labelX: width - PAD.right - 4,
-      labelY: y - 4,
+      labelY: labelBelow
+        ? y + REFERENCE_LABEL_BELOW_OFFSET_PX
+        : y - REFERENCE_LABEL_ABOVE_OFFSET_PX,
       clipped,
     });
   } else {
@@ -337,15 +347,17 @@ for (const line of referenceLines) {
               stroke-dasharray={dashArrayFor(line.lineStyle ?? "dashed")}
             />
           )}
-          <text
-            x={labelX}
-            y={labelY}
-            text-anchor="end"
-            class="line-chart__reference-label"
-            fill={line.color ?? "var(--color-muted)"}
-          >
-            {line.label}
-          </text>
+          {line.label && (
+            <text
+              x={labelX}
+              y={labelY}
+              text-anchor="end"
+              class="line-chart__reference-label"
+              fill={line.color ?? "var(--color-muted)"}
+            >
+              {line.label}
+            </text>
+          )}
         </g>
       ))
     }

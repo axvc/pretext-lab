@@ -18,6 +18,8 @@ export const p = report.cumulativePrimary;
 export const slopes = report.slopes;
 export const fix = report.fixtureN2000;
 export const worst = report.worstToken;
+export const worstStrategyLabel =
+  worst.strategy === "dom" ? "DOM" : worst.strategy === "pretext" ? "Pretext" : "Canvas";
 export const tokenSamplesLabel = report.tokenSamplesPublishable.toLocaleString("en-US");
 export const halfBudgetLabel = (1000 / 120).toFixed(2);
 export const frameBudgetLabel = (1000 / 60).toFixed(2);
@@ -78,7 +80,7 @@ so the two campaigns do not isolate chunk shape.
 Across the two publishable campaigns ({tokenSamplesLabel} token samples), no
 token exceeded the 60 fps frame budget ({frameBudgetLabel} ms). Exactly
 {report.exceedancesHalf} of those tokens exceeded {halfBudgetLabel} ms:
-{formatStreamMs(worst.ms)} ms, {worst.browser} {worst.strategy}, fixed-4,
+{formatStreamMs(worst.ms)} ms, {worst.browser} {worstStrategyLabel}, fixed-4,
 N = {worst.tokenCount}.
 
 Canvas has the lowest median cumulative cost at N = 2000 in every browser on

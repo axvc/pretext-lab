@@ -1,8 +1,18 @@
 ---
 import GroupedBarChart from "@/components/charts/GroupedBarChart.astro";
 import LineChart from "@/components/charts/LineChart.astro";
-import type { BarGroup, LineStyle, ReferenceLine, Series } from "@/components/charts/types";
-import { dashArrayFor, MARKER_RADIUS_PX } from "@/components/charts/lib/style";
+import type {
+  BarGroup,
+  LineStyle,
+  MarkerShape,
+  ReferenceLine,
+  Series,
+} from "@/components/charts/types";
+import {
+  dashArrayFor,
+  MARKER_HALF_SIZE_PX,
+  MARKER_RADIUS_PX,
+} from "@/components/charts/lib/style";
 import {
   EXP04_BROWSERS,
   EXP04_FRAME_BUDGET_MS,
@@ -46,11 +56,25 @@ const STRATEGY_LINE: Record<Exp04Strategy, LineStyle> = {
   canvas: "dashdot",
 };
 
-const STRATEGY_MARKER = {
+const STRATEGY_MARKER: Record<Exp04Strategy, MarkerShape> = {
   pretext: "circle",
   dom: "square",
   canvas: "diamond",
-} as const;
+};
+
+function markerPath(shape: MarkerShape, cx: number, cy: number): string {
+  const size = MARKER_HALF_SIZE_PX;
+  switch (shape) {
+    case "square":
+      return `M${cx - size} ${cy - size} h${size * 2} v${size * 2} h${-size * 2} Z`;
+    case "triangle":
+      return `M${cx} ${cy - size * 1.2} L${cx + size * 1.2} ${cy + size * 0.7} L${cx - size * 1.2} ${cy + size * 0.7} Z`;
+    case "diamond":
+      return `M${cx} ${cy - size * 1.1} L${cx + size * 1.1} ${cy} L${cx} ${cy + size * 1.1} L${cx - size * 1.1} ${cy} Z`;
+    case "circle":
+      return "";
+  }
+}
 
 function formatMs(ms: number): string {
   if (ms >= 100) return ms.toFixed(0);
@@ -86,7 +110,7 @@ const cumulativeGroups: BarGroup[] = EXP04_BROWSERS.map((browser) => ({
                 title: `${strategy} ${formatMs(value)} ms`,
               },
             ]
-          : [],
+          : [], // truncated / no-samples: no full-N bar
     };
   }),
 }));
@@ -177,6 +201,7 @@ const legendItems = EXP04_STRATEGIES.map((strategy) => ({
   strategy,
   color: STRATEGY_COLOR[strategy],
   lineStyle: STRATEGY_LINE[strategy],
+  marker: STRATEGY_MARKER[strategy],
 }));
 
 const legendSwatchViewBox = `0 0 ${LEGEND_SWATCH_WIDTH_PX} ${LEGEND_SWATCH_HEIGHT_PX}`;
@@ -204,12 +229,21 @@ const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
               stroke-width={SERIES_STROKE_WIDTH}
               stroke-dasharray={dashArrayFor(item.lineStyle)}
             />
-            <circle
-              cx={legendMarkerCx}
-              cy={LEGEND_LINE_Y_PX}
-              r={MARKER_RADIUS_PX}
-              fill={item.color}
-            />
+            {
+              item.marker === "circle" ? (
+                <circle
+                  cx={legendMarkerCx}
+                  cy={LEGEND_LINE_Y_PX}
+                  r={MARKER_RADIUS_PX}
+                  fill={item.color}
+                />
+              ) : (
+                <path
+                  d={markerPath(item.marker, legendMarkerCx, LEGEND_LINE_Y_PX)}
+                  fill={item.color}
+                />
+              )
+            }
           </svg>
           <span>{item.strategy}</span>
         </div>

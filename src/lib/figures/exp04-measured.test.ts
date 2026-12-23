@@ -3,6 +3,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parseRunRecord } from "@/lib/results/schema";
+import { PERCENTILE_POLICY } from "@/lib/results/policy";
 import {
   EXP04_BROWSERS,
   EXP04_EXPECTED_RUNS,
@@ -13,6 +14,7 @@ import {
   EXP04_STRATEGIES,
   aggregateExp04FrameBudget,
   aggregateExp04PerToken,
+  isCompleteStreamCell,
   pointsForFrameBudget,
   pointsForPerToken,
   type Exp04CellLike,
@@ -182,8 +184,37 @@ describe("aggregateExp04PerToken", () => {
   });
 });
 
+describe("isCompleteStreamCell", () => {
+  it("rejects truncated or short sample lists for the requested N", () => {
+    expect(
+      isCompleteStreamCell(
+        cell({ strategy: "pretext", tokenCount: 2000, samples: Array(100).fill(0.1) }),
+        2000,
+      ),
+    ).toBe(false);
+    expect(
+      isCompleteStreamCell(
+        cell({
+          strategy: "pretext",
+          tokenCount: 2000,
+          samples: Array(2000).fill(0.1),
+          truncated: true,
+          stopReason: "timed-budget",
+        }),
+        2000,
+      ),
+    ).toBe(false);
+    expect(
+      isCompleteStreamCell(
+        cell({ strategy: "pretext", tokenCount: 4, samples: [1, 1, 1, 1] }),
+        4,
+      ),
+    ).toBe(true);
+  });
+});
+
 describe("aggregateExp04FrameBudget", () => {
-  it("medians cumulativeMs and pools samples for p99/max", () => {
+  it("medians cumulativeMs and pools samples for max", () => {
     const exactNine = nineRuns((browser, i) => {
       const pretextSamples =
         browser === "Chrome"
@@ -211,7 +242,8 @@ describe("aggregateExp04FrameBudget", () => {
     expect(chromePretext.exceedances).toBe(0);
     expect(chromePretext.exceedanceRate).toBe(0);
     expect(chromePretext.tokenSamples).toBe(12);
-    expect(chromePretext.p99Ms).toBeGreaterThan(0);
+    // 12 pooled samples are below the p99 publication floor.
+    expect(chromePretext.p99Ms).toBeNull();
   });
 
   it("counts frame-budget exceedances across repeats", () => {
@@ -235,6 +267,118 @@ describe("aggregateExp04FrameBudget", () => {
     expect(firefoxDom.exceedances).toBe(1);
     expect(firefoxDom.maxMs).toBe(spike);
     expect(firefoxDom.exceedanceRate).toBeCloseTo(1 / 6);
+  });
+
+  it("suppresses full-N cumulative bars for truncated cells", () => {
+    const exactNine = nineRuns((browser) => {
+      const truncated = browser === "Chrome";
+      const samples = truncated
+        ? Array(100).fill(0.08)
+        : Array(2000).fill(0.1);
+      return [
+        cell({
+          strategy: "pretext",
+          tokenCount: 2000,
+          samples,
+          truncated,
+          stopReason: truncated ? "timed-budget" : undefined,
+          cumulativeMs: samples.reduce((sum: number, value: number) => sum + value, 0),
+        }),
+        cell({ strategy: "dom", tokenCount: 2000, samples: Array(2000).fill(0.2) }),
+        cell({ strategy: "canvas", tokenCount: 2000, samples: Array(2000).fill(0.05) }),
+      ];
+    });
+
+    const points = aggregateExp04FrameBudget(exactNine, { tokenCount: 2000 });
+    const chromePretext = pointsForFrameBudget(points, {
+      browser: "Chrome",
+      strategy: "pretext",
+      tokenCount: 2000,
+    })[0]!;
+    expect(chromePretext.status).toBe("truncated");
+    expect(chromePretext.cumulativeMs).toBeNull();
+    expect(chromePretext.p99Ms).toBeNull();
+    expect(chromePretext.maxMs).toBeNull();
+    expect(chromePretext.truncatedRuns).toBe(3);
+    expect(chromePretext.runsUsed).toBe(0);
+    expect(chromePretext.stopReason).toBe("timed-budget");
+
+    const chromeDom = pointsForFrameBudget(points, {
+      browser: "Chrome",
+      strategy: "dom",
+      tokenCount: 2000,
+    })[0]!;
+    expect(chromeDom.status).toBe("ok");
+    expect(chromeDom.cumulativeMs).toBeCloseTo(400, 5);
+  });
+
+  it("omits pooled p99 when complete samples are below the publication floor", () => {
+    // Three complete repeats of N=100 => 300 samples < p99MinN (500).
+    const tokenCount = 100;
+    expect(tokenCount * EXP04_RUNS_PER_BROWSER).toBeLessThan(PERCENTILE_POLICY.p99MinN);
+
+    const exactNine = nineRuns(() => [
+      cell({
+        strategy: "pretext",
+        tokenCount,
+        samples: Array(tokenCount).fill(0.4),
+      }),
+      cell({
+        strategy: "dom",
+        tokenCount,
+        samples: Array(tokenCount).fill(0.3),
+      }),
+      cell({
+        strategy: "canvas",
+        tokenCount,
+        samples: Array(tokenCount).fill(0.1),
+      }),
+    ]);
+
+    const points = aggregateExp04FrameBudget(exactNine, { tokenCount });
+    const chromePretext = pointsForFrameBudget(points, {
+      browser: "Chrome",
+      strategy: "pretext",
+      tokenCount,
+    })[0]!;
+    expect(chromePretext.status).toBe("ok");
+    expect(chromePretext.tokenSamples).toBe(tokenCount * EXP04_RUNS_PER_BROWSER);
+    expect(chromePretext.cumulativeMs).toBeCloseTo(40, 5);
+    expect(chromePretext.maxMs).toBe(0.4);
+    expect(chromePretext.p99Ms).toBeNull();
+  });
+});
+
+describe("aggregateExp04PerToken truncation", () => {
+  it("skips truncated repeats so a short cell cannot shorten the full-N series", () => {
+    const exactNine = nineRuns((browser, i) => {
+      const samples =
+        browser === "Safari" && i === 0
+          ? Array(50).fill(0.5)
+          : Array(200).fill(0.2);
+      return [
+        cell({
+          strategy: "dom",
+          tokenCount: 200,
+          samples,
+          truncated: browser === "Safari" && i === 0,
+          stopReason: browser === "Safari" && i === 0 ? "timed-budget" : undefined,
+        }),
+        cell({ strategy: "canvas", tokenCount: 200, samples: Array(200).fill(0.1) }),
+        cell({ strategy: "pretext", tokenCount: 200, samples: Array(200).fill(0.3) }),
+      ];
+    });
+
+    const points = aggregateExp04PerToken(exactNine, { tokenCount: 200 });
+    const safariDom = pointsForPerToken(points, {
+      browser: "Safari",
+      strategy: "dom",
+      tokenCount: 200,
+    });
+    expect(safariDom).toHaveLength(200);
+    expect(safariDom.every((p) => p.runsUsed === 2)).toBe(true);
+    expect(safariDom.every((p) => p.truncatedRuns === 1)).toBe(true);
+    expect(safariDom.every((p) => p.status === "ok")).toBe(true);
   });
 });
 

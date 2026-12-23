@@ -8,7 +8,6 @@ import {
 } from "@/components/charts/lib/style";
 import {
   EXP04_BROWSERS,
-  EXP04_FRAME_BUDGET_MS,
   EXP04_PRIMARY_CAMPAIGN_ID,
   EXP04_RUNS_PER_BROWSER,
   EXP04_STRATEGIES,
@@ -90,17 +89,9 @@ function seriesForBrowser(browser: Exp04Browser): Series[] {
 }
 
 function referencesForBrowser(browser: Exp04Browser): ReferenceLine[] {
-  if (browser === "Chrome") {
-    return [
-      {
-        value: EXP04_FRAME_BUDGET_MS,
-        label: "16.67 ms frame (off scale)",
-        color: "var(--color-muted)",
-        lineStyle: "dotted",
-        labelWhenClipped: true,
-      },
-    ];
-  }
+  // Chrome's 16.67 ms frame note sits outside the SVG (panel note below) so the
+  // long label cannot collide with the 2 ms top tick on narrow panels.
+  if (browser === "Chrome") return [];
   return [
     {
       value: 1,
@@ -117,6 +108,10 @@ const panels = EXP04_BROWSERS.map((browser) => ({
   referenceLines: referencesForBrowser(browser),
   yDomain: browser === "Chrome" ? CHROME_Y_DOMAIN : COARSE_Y_DOMAIN,
   yTicks: browser === "Chrome" ? CHROME_Y_TICKS : COARSE_Y_TICKS,
+  offScaleNote:
+    browser === "Chrome"
+      ? "16.67 ms (60 fps) is above this 2 ms scale"
+      : null,
 }));
 
 const legendItems = EXP04_STRATEGIES.map((strategy) => ({
@@ -194,6 +189,11 @@ const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
             width={PANEL_WIDTH_PX}
             height={PANEL_HEIGHT_PX}
           />
+          {
+            panel.offScaleNote && (
+              <p class="per-token-latency__panel-note">{panel.offScaleNote}</p>
+            )
+          }
         </div>
       ))
     }
@@ -207,8 +207,9 @@ const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
       one append-plus-height sample at that stream position. Chrome uses a 0.1 ms timer;
       Safari and Firefox use a 1 ms timer, so their per-token values sit on the timer step
       (0 or 1 ms). The Chrome Y-axis stops at 2 ms so the rise
-      from about 0.1 to 0.7 ms (Pretext) and 0.2 to 0.4 ms (DOM) stays readable; the 16.67
-      ms (60 fps) frame budget is far above that scale. Empty points mean no samples.
+      from about 0.1 to 0.7 ms (Pretext) and 0.2 to 0.4 ms (DOM) stays readable. The
+      Chrome panel notes that the 16.67 ms (60 fps) frame budget sits above that scale.
+      Empty points mean no samples.
       Values come from committed records in
       <a href="https://github.com/axvc/pretext-lab/tree/main/results/runs/04-streaming-harness"
         >results/runs/04-streaming-harness</a
@@ -257,6 +258,15 @@ const legendMarkerCx = LEGEND_SWATCH_WIDTH_PX / 2;
   .per-token-latency__panel {
     flex: 1 1 0;
     min-width: 0;
+  }
+
+  .per-token-latency__panel-note {
+    margin: 0.35rem 0 0;
+    font-family: var(--font-mono);
+    font-size: 11px;
+    line-height: 1.4;
+    color: var(--color-muted);
+    text-align: center;
   }
 
   .per-token-latency__caption {

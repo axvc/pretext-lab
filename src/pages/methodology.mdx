@@ -331,25 +331,28 @@ font, and width. It does not claim to model a full chat UI.
 
 ### Chunk distribution and control mode
 
-Two chunk modes share the same token counts (N = 250, 1000, 2000) and seed
-(`20261213`):
+Two chunk modes share the same generator, seed (`20261213`), and token
+counts (N = 250, 1000, 2000):
 
 - **`bpe-like`**: variable 1-8 character pieces with length weights peaking
   at 2-4 characters, space-prefixed subwords, and standalone punctuation.
-- **`fixed` (fixed-4)**: equal 4-character slices of the same underlying
-  generator text.
+- **`fixed` (fixed-4)**: equal 4-character slices of generator text grown
+  to N tokens.
 
-At N = 2000, `fixed-4` produces 8000 characters versus 5058 for `bpe-like`
-(+58%). Chunk shape and total character length cannot be separated in this
-dataset. Cross-mode timing gaps track that length difference; they are not
-evidence for chunk-shape effects alone.
+At N = 2000 the committed fixtures already diverge beyond chunk shape:
+`bpe-like` is 5058 characters across 12 paragraphs (vocabulary 478);
+`fixed-4` is 8000 characters across 16 paragraphs (vocabulary 552), about
++58% more characters. Length, content, and chunk shape vary together, so
+these campaigns do not isolate one cause of the timing gaps.
 
 ### Frame-budget reference lines
 
-`16.67 ms` is one frame at 60 fps (`1000 / 60`). `8.33 ms` is one frame at
-120 fps. Exceedances count tokens **strictly greater than** the configured
-`frameBudgetMs` (default 16.67 ms). A sample of exactly 16.67 ms stays inside
-budget.
+Chart labels round one frame at 60 fps to `16.67 ms` and one frame at 120
+fps to `8.33 ms`. Exceedances count tokens **strictly greater than** the
+configured `frameBudgetMs`. A sample equal to that configured threshold
+stays within budget. The harness default is `1000 / 60` ms (about
+16.6667 ms), so a rounded reading of 16.67 ms is above the default and
+counts as an exceedance.
 
 These lines are layout-timing references only. The metric excludes paint,
 composite, network, scrolling, and any work outside the timed

@@ -3,13 +3,15 @@
  * No Astro imports. Vitest can call these directly.
  *
  * Primary publishable bpe-like campaign is exp04-stream-bpe2-20261222 (9/9
- * accepted). Per-token series take the median across k repeats at each token
- * index. Cumulative cost is the median of cell cumulativeMs. Headroom p99/max
- * pool every sample from the contributing repeats (same rule as AXV-803).
+ * accepted). Per-token series take the median across complete k repeats at
+ * each token index. Cumulative cost is the median of complete-cell
+ * cumulativeMs. Headroom p99/max pool samples from complete cells and apply
+ * the shared reportable() percentile policy.
  */
 
 import { summarize } from "@/lib/bench/summarize";
 import { STREAM_FRAME_BUDGET_MS } from "@/lib/bench/stream-sampling";
+import { reportable } from "@/lib/results/policy";
 
 export const EXP04_PRIMARY_CAMPAIGN_ID = "exp04-stream-bpe2-20261222" as const;
 export const EXP04_FIXED_CAMPAIGN_ID = "exp04-stream-fixed-20261222" as const;
@@ -32,7 +34,7 @@ export type Exp04Browser = (typeof EXP04_BROWSERS)[number];
 export type Exp04Strategy = (typeof EXP04_STRATEGIES)[number];
 export type Exp04TokenCount = (typeof EXP04_TOKEN_COUNTS)[number];
 
-export type PointStatus = "ok" | "no-samples";
+export type PointStatus = "ok" | "no-samples" | "truncated";
 
 /** One cell's per-token wall times after schema validation. */
 export interface Exp04CellLike {
@@ -40,6 +42,8 @@ export interface Exp04CellLike {
   input: { tokenCount?: number; [key: string]: unknown };
   samples: number[];
   nSamples: number;
+  truncated?: boolean;
+  stopReason?: "timed-budget" | "wall-cap";
   summary: { p50: number; p95?: number; p99?: number; max: number; n: number } | null;
   cumulativeMs?: number | null;
   frameBudgetExceedances?: number | null;
@@ -67,10 +71,14 @@ export interface PerTokenPoint {
   tokenCount: number;
   /** 0-based token index in the stream. */
   tokenIndex: number;
-  /** Median wall ms across contributing repeats. Null when no samples. */
+  /** Median wall ms across contributing complete repeats. Null when no samples. */
   latencyMs: number | null;
+  /** Complete repeats used for this series. */
   runsUsed: number;
+  /** Truncated nonempty repeats skipped for the full-N series. */
+  truncatedRuns: number;
   status: PointStatus;
+  stopReason?: "timed-budget" | "wall-cap";
 }
 
 /** Aggregate stream cost and frame-budget stats for one (browser, strategy, N). */
@@ -78,20 +86,30 @@ export interface FrameBudgetPoint {
   browser: Exp04Browser;
   strategy: Exp04Strategy;
   tokenCount: number;
-  /** Median of per-run cumulativeMs. Null when no samples. */
+  /**
+   * Median of complete-cell cumulativeMs only. Null when no complete cell
+   * exists, so a partial stream cannot plot as a full-N bar.
+   */
   cumulativeMs: number | null;
-  /** p99 over pooled samples from contributing repeats. */
+  /**
+   * p99 over pooled complete-cell samples when reportable(); otherwise null.
+   * Truncated or undersized pools never invent a published p99.
+   */
   p99Ms: number | null;
-  /** Max over pooled samples from contributing repeats. */
+  /** Max over pooled complete-cell samples. Null when none. */
   maxMs: number | null;
-  /** Tokens strictly above frameBudgetMs, summed across repeats. */
+  /** Tokens strictly above frameBudgetMs, summed across complete repeats. */
   exceedances: number;
-  /** Total token samples across repeats (denominator for exceedance rate). */
+  /** Total token samples across complete repeats (exceedance denominator). */
   tokenSamples: number;
   /** Exceedance rate in [0, 1]. Null when tokenSamples is 0. */
   exceedanceRate: number | null;
+  /** Complete repeats used for cumulative / headroom. */
   runsUsed: number;
+  /** Truncated nonempty repeats excluded from full-N totals. */
+  truncatedRuns: number;
   status: PointStatus;
+  stopReason?: "timed-budget" | "wall-cap";
   /** Browser timerPrecisionMs from the first contributing run (ms). */
   timerPrecisionMs: number | null;
 }
@@ -140,8 +158,38 @@ function cellKey(browser: Exp04Browser, strategy: Exp04Strategy, tokenCount: num
   return `${browser}|${strategy}|${tokenCount}`;
 }
 
+function hasUsableSamples(cell: Exp04CellLike): boolean {
+  return (
+    cell.summary !== null &&
+    cell.nSamples > 0 &&
+    cell.samples.length > 0 &&
+    !cell.error
+  );
+}
+
+/**
+ * A complete stream cell finished every requested token without truncation.
+ * Partial totals must not plot as the full requested N.
+ */
+export function isCompleteStreamCell(cell: Exp04CellLike, tokenCount: number): boolean {
+  if (!hasUsableSamples(cell)) return false;
+  if (cell.truncated) return false;
+  if (cell.stopReason !== undefined) return false;
+  return cell.samples.length === tokenCount && cell.nSamples === tokenCount;
+}
+
+function firstStopReason(
+  reasons: Array<"timed-budget" | "wall-cap" | undefined>,
+): "timed-budget" | "wall-cap" | undefined {
+  for (const reason of reasons) {
+    if (reason !== undefined) return reason;
+  }
+  return undefined;
+}
+
 /**
  * Build median-across-repeats per-token latency series for accepted stream runs.
+ * Only complete cells contribute; truncated nonempty cells are counted but skipped.
  */
 export function aggregateExp04PerToken(
   runs: readonly Exp04RunLike[],
@@ -164,6 +212,8 @@ export function aggregateExp04PerToken(
     strategy: Exp04Strategy;
     tokenCount: number;
     sampleSeries: number[][];
+    truncatedRuns: number;
+    stopReasons: Array<"timed-budget" | "wall-cap" | undefined>;
   };
   const buckets = new Map<string, Bucket>();
 
@@ -185,18 +235,20 @@ export function aggregateExp04PerToken(
           strategy: cell.strategy,
           tokenCount,
           sampleSeries: [],
+          truncatedRuns: 0,
+          stopReasons: [],
         };
         buckets.set(key, bucket);
       }
 
-      if (
-        cell.summary === null ||
-        cell.nSamples === 0 ||
-        cell.samples.length === 0 ||
-        cell.error
-      ) {
+      if (!hasUsableSamples(cell)) continue;
+
+      if (!isCompleteStreamCell(cell, tokenCount)) {
+        bucket.truncatedRuns += 1;
+        bucket.stopReasons.push(cell.stopReason);
         continue;
       }
+
       bucket.sampleSeries.push(cell.samples);
     }
   }
@@ -204,6 +256,8 @@ export function aggregateExp04PerToken(
   const points: PerTokenPoint[] = [];
   for (const bucket of buckets.values()) {
     const runsUsed = bucket.sampleSeries.length;
+    const stopReason = firstStopReason(bucket.stopReasons);
+
     if (runsUsed === 0) {
       points.push({
         browser: bucket.browser,
@@ -212,12 +266,14 @@ export function aggregateExp04PerToken(
         tokenIndex: 0,
         latencyMs: null,
         runsUsed: 0,
-        status: "no-samples",
+        truncatedRuns: bucket.truncatedRuns,
+        status: bucket.truncatedRuns > 0 ? "truncated" : "no-samples",
+        stopReason,
       });
       continue;
     }
 
-    const length = Math.min(...bucket.sampleSeries.map((s) => s.length));
+    const length = bucket.tokenCount;
     for (let i = 0; i < length; i++) {
       const atIndex: number[] = [];
       for (const series of bucket.sampleSeries) {
@@ -232,7 +288,9 @@ export function aggregateExp04PerToken(
         tokenIndex: i,
         latencyMs: atIndex.length > 0 ? median(atIndex) : null,
         runsUsed,
+        truncatedRuns: bucket.truncatedRuns,
         status: atIndex.length > 0 ? "ok" : "no-samples",
+        stopReason: bucket.truncatedRuns > 0 ? stopReason : undefined,
       });
     }
   }
@@ -247,6 +305,9 @@ export function aggregateExp04PerToken(
 
 /**
  * Aggregate cumulative cost and per-token headroom for frame-budget figures.
+ * Cumulative and headroom use complete cells only; truncated nonempty cells
+ * are recorded in truncatedRuns and cannot produce a full-N cumulative bar.
+ * Derived p99 follows reportable().
  */
 export function aggregateExp04FrameBudget(
   runs: readonly Exp04RunLike[],
@@ -274,13 +335,18 @@ export function aggregateExp04FrameBudget(
     tokenSamples: number;
     timerPrecisionMs: number | null;
     runsUsed: number;
+    truncatedRuns: number;
+    stopReasons: Array<"timed-budget" | "wall-cap" | undefined>;
   };
   const buckets = new Map<string, Bucket>();
 
   for (const run of accepted) {
     const browserName = run.host.browser.name;
     if (!isBrowser(browserName)) continue;
-    const timerPrecisionMs = run.page.env?.timerPrecisionMs ?? null;
+    const timerPrecisionMs =
+      typeof run.page.env?.timerPrecisionMs === "number"
+        ? run.page.env.timerPrecisionMs
+        : null;
 
     for (const cell of run.page.cells) {
       if (!isStrategy(cell.strategy)) continue;
@@ -301,17 +367,19 @@ export function aggregateExp04FrameBudget(
           tokenSamples: 0,
           timerPrecisionMs,
           runsUsed: 0,
+          truncatedRuns: 0,
+          stopReasons: [],
         };
         buckets.set(key, bucket);
       }
 
-      if (
-        cell.summary === null ||
-        cell.nSamples === 0 ||
-        cell.samples.length === 0 ||
-        cell.error ||
-        typeof cell.cumulativeMs !== "number"
-      ) {
+      if (!hasUsableSamples(cell) || typeof cell.cumulativeMs !== "number") {
+        continue;
+      }
+
+      if (!isCompleteStreamCell(cell, tokenCount)) {
+        bucket.truncatedRuns += 1;
+        bucket.stopReasons.push(cell.stopReason);
         continue;
       }
 
@@ -330,6 +398,8 @@ export function aggregateExp04FrameBudget(
 
   const points: FrameBudgetPoint[] = [];
   for (const bucket of buckets.values()) {
+    const stopReason = firstStopReason(bucket.stopReasons);
+
     if (bucket.runsUsed === 0 || bucket.pooledSamples.length === 0) {
       points.push({
         browser: bucket.browser,
@@ -342,25 +412,32 @@ export function aggregateExp04FrameBudget(
         tokenSamples: 0,
         exceedanceRate: null,
         runsUsed: 0,
-        status: "no-samples",
+        truncatedRuns: bucket.truncatedRuns,
+        status: bucket.truncatedRuns > 0 ? "truncated" : "no-samples",
+        stopReason,
         timerPrecisionMs: bucket.timerPrecisionMs,
       });
       continue;
     }
 
     const summary = summarize(bucket.pooledSamples);
+    // Complete cells only are pooled, so truncated=false for reportable depth.
+    const allowed = reportable(summary, false);
+
     points.push({
       browser: bucket.browser,
       strategy: bucket.strategy,
       tokenCount: bucket.tokenCount,
       cumulativeMs: median(bucket.cumulative),
-      p99Ms: summary.p99 ?? null,
+      p99Ms: allowed.p99 ? (summary.p99 ?? null) : null,
       maxMs: summary.max,
       exceedances: bucket.exceedances,
       tokenSamples: bucket.tokenSamples,
       exceedanceRate: bucket.tokenSamples > 0 ? bucket.exceedances / bucket.tokenSamples : null,
       runsUsed: bucket.runsUsed,
+      truncatedRuns: bucket.truncatedRuns,
       status: "ok",
+      stopReason: bucket.truncatedRuns > 0 ? stopReason : undefined,
       timerPrecisionMs: bucket.timerPrecisionMs,
     });
   }

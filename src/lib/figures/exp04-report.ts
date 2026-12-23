@@ -6,6 +6,11 @@
 import { readFileSync, readdirSync } from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import {
+  STREAM_FIXTURE_DEFAULTS,
+  streamFixture,
+  type StreamChunkMode,
+} from "@/lib/bench/stream-fixtures";
 import { parseRunRecord } from "@/lib/results/schema";
 import {
   EXP04_BROWSERS,
@@ -20,6 +25,7 @@ import {
   fixtureCharsFor,
   type Exp04Browser,
   type Exp04Strategy,
+  type Exp04TokenCount,
   type FrameBudgetPoint,
 } from "./exp04-measured";
 import { loadExp04Runs } from "./load-exp04";
@@ -56,10 +62,28 @@ function requirePoint(
   return point;
 }
 
-function fixtureMeta(
+/** Per-N fixture facts for one chunk mode. */
+export type Exp04FixtureMeta = {
+  chars: number;
+  vocabularySize: number;
+  /** `params.paragraphCount` from the run export (paragraphs generated before slice). */
+  generatedParagraphCount: number;
+  /** Paragraphs present in the measured text after slicing to N tokens. */
+  measuredParagraphCount: number;
+};
+
+export type Exp04FixturesByMode = Record<Exp04TokenCount, Exp04FixtureMeta>;
+
+export type Exp04Fixtures = {
+  seed: number;
+  bpe: Exp04FixturesByMode;
+  fixed: Exp04FixturesByMode;
+};
+
+function runFixtureMeta(
   runs: ReturnType<typeof loadExp04Runs>,
   tokenCount: number,
-): { chars: number; paragraphCount: number; vocabularySize: number } {
+): { chars: number; generatedParagraphCount: number; vocabularySize: number } {
   for (const run of runs) {
     for (const fixture of run.page.fixtures ?? []) {
       if (fixture.tokenCount !== tokenCount) continue;
@@ -67,17 +91,75 @@ function fixtureMeta(
       const params = fixture.params as
         | { paragraphCount?: number; vocabularySize?: number }
         | undefined;
-      const paragraphCount =
+      const generatedParagraphCount =
         typeof params?.paragraphCount === "number" ? params.paragraphCount : null;
       const vocabularySize =
         typeof params?.vocabularySize === "number" ? params.vocabularySize : null;
-      if (chars === null || paragraphCount === null || vocabularySize === null) {
+      if (chars === null || generatedParagraphCount === null || vocabularySize === null) {
         throw new Error(`incomplete fixture metadata for N=${tokenCount}`);
       }
-      return { chars, paragraphCount, vocabularySize };
+      return { chars, generatedParagraphCount, vocabularySize };
     }
   }
   throw new Error(`fixture missing for N=${tokenCount}`);
+}
+
+/**
+ * Build per-N fixture metadata from streamFixture, cross-checked against
+ * committed run exports for chars, vocabulary, and generated paragraph count.
+ */
+export function buildExp04Fixtures(): Exp04Fixtures {
+  const seed = STREAM_FIXTURE_DEFAULTS.seed;
+  const primaryRuns = loadExp04Runs(EXP04_PRIMARY_CAMPAIGN_ID);
+  const fixedRuns = loadExp04Runs(EXP04_FIXED_CAMPAIGN_ID);
+
+  const bpe = {} as Exp04FixturesByMode;
+  const fixed = {} as Exp04FixturesByMode;
+
+  for (const tokenCount of EXP04_TOKEN_COUNTS) {
+    for (const [mode, runs, bucket] of [
+      ["bpe-like", primaryRuns, bpe],
+      ["fixed", fixedRuns, fixed],
+    ] as const) {
+      const generated = streamFixture({
+        seed,
+        mode: mode as StreamChunkMode,
+        tokenCount,
+        fixedChunkSize: mode === "fixed" ? STREAM_FIXTURE_DEFAULTS.fixedChunkSize : undefined,
+      });
+      const measuredParagraphCount = generated.text.split("\n\n").length;
+      const fromRuns = runFixtureMeta(runs, tokenCount);
+      const charsFromRuns = fixtureCharsFor(runs, tokenCount);
+
+      if (charsFromRuns !== fromRuns.chars) {
+        throw new Error(`fixtureCharsFor mismatch at ${mode} N=${tokenCount}`);
+      }
+      if (generated.exportMeta.chars !== fromRuns.chars) {
+        throw new Error(
+          `streamFixture chars ${generated.exportMeta.chars} != run chars ${fromRuns.chars} at ${mode} N=${tokenCount}`,
+        );
+      }
+      if (generated.exportMeta.params.vocabularySize !== fromRuns.vocabularySize) {
+        throw new Error(
+          `streamFixture vocabulary ${generated.exportMeta.params.vocabularySize} != run ${fromRuns.vocabularySize} at ${mode} N=${tokenCount}`,
+        );
+      }
+      if (generated.exportMeta.params.paragraphCount !== fromRuns.generatedParagraphCount) {
+        throw new Error(
+          `streamFixture paragraphCount ${generated.exportMeta.params.paragraphCount} != run ${fromRuns.generatedParagraphCount} at ${mode} N=${tokenCount}`,
+        );
+      }
+
+      bucket[tokenCount] = {
+        chars: fromRuns.chars,
+        vocabularySize: fromRuns.vocabularySize,
+        generatedParagraphCount: fromRuns.generatedParagraphCount,
+        measuredParagraphCount,
+      };
+    }
+  }
+
+  return { seed, bpe, fixed };
 }
 
 export type WorstToken = {
@@ -100,6 +182,8 @@ export type Exp04ReportStats = {
   worstToken: WorstToken;
   morningAccepted: number;
   morningRejected: number;
+  fixtures: Exp04Fixtures;
+  /** @deprecated Prefer fixtures.bpe[2000] / fixtures.fixed[2000]. */
   fixtureN2000: {
     bpe: { chars: number; paragraphCount: number; vocabularySize: number };
     fixed: { chars: number; paragraphCount: number; vocabularySize: number };
@@ -220,6 +304,7 @@ export function buildExp04ReportStats(): Exp04ReportStats {
   }
   const worstToken = headroom.worstToken;
   const morning = countMorningStatuses();
+  const fixtures = buildExp04Fixtures();
 
   const cumulativeN2000 = {} as Exp04ReportStats["cumulativeN2000"];
   const cumulativePrimary = {} as Exp04ReportStats["cumulativePrimary"];
@@ -236,7 +321,8 @@ export function buildExp04ReportStats(): Exp04ReportStats {
         fixedRaw: fixed.cumulativeMs!,
       };
 
-      cumulativePrimary[browser][strategy] = {} as Exp04ReportStats["cumulativePrimary"][Exp04Browser][Exp04Strategy];
+      cumulativePrimary[browser][strategy] =
+        {} as Exp04ReportStats["cumulativePrimary"][Exp04Browser][Exp04Strategy];
       for (const tokenCount of EXP04_TOKEN_COUNTS) {
         const point = requirePoint(primaryFb, browser, strategy, tokenCount);
         cumulativePrimary[browser][strategy][tokenCount] = {
@@ -279,15 +365,6 @@ export function buildExp04ReportStats(): Exp04ReportStats {
     }
   }
 
-  // Sanity: fixtureCharsFor agrees with fixtureMeta.
-  const bpeChars = fixtureCharsFor(primaryRuns, 2000);
-  const fixedChars = fixtureCharsFor(fixedRuns, 2000);
-  const bpeMeta = fixtureMeta(primaryRuns, 2000);
-  const fixedMeta = fixtureMeta(fixedRuns, 2000);
-  if (bpeChars !== bpeMeta.chars || fixedChars !== fixedMeta.chars) {
-    throw new Error("fixture char mismatch between helpers");
-  }
-
   return {
     primaryCampaignId: EXP04_PRIMARY_CAMPAIGN_ID,
     fixedCampaignId: EXP04_FIXED_CAMPAIGN_ID,
@@ -300,7 +377,19 @@ export function buildExp04ReportStats(): Exp04ReportStats {
     worstToken,
     morningAccepted: morning.accepted,
     morningRejected: morning.rejected,
-    fixtureN2000: { bpe: bpeMeta, fixed: fixedMeta },
+    fixtures,
+    fixtureN2000: {
+      bpe: {
+        chars: fixtures.bpe[2000].chars,
+        paragraphCount: fixtures.bpe[2000].generatedParagraphCount,
+        vocabularySize: fixtures.bpe[2000].vocabularySize,
+      },
+      fixed: {
+        chars: fixtures.fixed[2000].chars,
+        paragraphCount: fixtures.fixed[2000].generatedParagraphCount,
+        vocabularySize: fixtures.fixed[2000].vocabularySize,
+      },
+    },
     cumulativeN2000,
     cumulativePrimary,
     slopes,

@@ -1,9 +1,12 @@
 import { describe, expect, it } from "vitest";
+import { streamFixture, STREAM_FIXTURE_DEFAULTS } from "@/lib/bench/stream-fixtures";
 import {
   EXP04_FIXED_CAMPAIGN_ID,
   EXP04_PRIMARY_CAMPAIGN_ID,
+  EXP04_TOKEN_COUNTS,
 } from "./exp04-measured";
 import {
+  buildExp04Fixtures,
   buildExp04ReportStats,
   formatSlope,
   formatStreamMs,
@@ -16,6 +19,68 @@ describe("formatStreamMs", () => {
     expect(formatStreamMs(57.700000524520874)).toBe("57.7");
     expect(formatStreamMs(688.9999988079071)).toBe("689");
     expect(formatStreamMs(51)).toBe("51");
+  });
+});
+
+describe("buildExp04Fixtures", () => {
+  const fixtures = buildExp04Fixtures();
+
+  it("matches committed per-N character counts and vocabularies", () => {
+    expect(fixtures.seed).toBe(20261213);
+
+    expect(fixtures.bpe[250]).toMatchObject({
+      chars: 636,
+      vocabularySize: 390,
+      generatedParagraphCount: 8,
+      measuredParagraphCount: 2,
+    });
+    expect(fixtures.bpe[1000]).toMatchObject({
+      chars: 2539,
+      vocabularySize: 390,
+      generatedParagraphCount: 8,
+      measuredParagraphCount: 5,
+    });
+    expect(fixtures.bpe[2000]).toMatchObject({
+      chars: 5058,
+      vocabularySize: 478,
+      generatedParagraphCount: 12,
+      measuredParagraphCount: 9,
+    });
+
+    expect(fixtures.fixed[250]).toMatchObject({
+      chars: 1000,
+      vocabularySize: 390,
+      generatedParagraphCount: 8,
+      measuredParagraphCount: 2,
+    });
+    expect(fixtures.fixed[1000]).toMatchObject({
+      chars: 4000,
+      vocabularySize: 390,
+      generatedParagraphCount: 8,
+      measuredParagraphCount: 7,
+    });
+    expect(fixtures.fixed[2000]).toMatchObject({
+      chars: 8000,
+      vocabularySize: 552,
+      generatedParagraphCount: 16,
+      measuredParagraphCount: 15,
+    });
+  });
+
+  it("derives measuredParagraphCount from streamFixture text", () => {
+    for (const tokenCount of EXP04_TOKEN_COUNTS) {
+      for (const mode of ["bpe-like", "fixed"] as const) {
+        const generated = streamFixture({
+          seed: STREAM_FIXTURE_DEFAULTS.seed,
+          mode,
+          tokenCount,
+          fixedChunkSize: mode === "fixed" ? STREAM_FIXTURE_DEFAULTS.fixedChunkSize : undefined,
+        });
+        const expected = generated.text.split("\n\n").length;
+        const bucket = mode === "bpe-like" ? fixtures.bpe : fixtures.fixed;
+        expect(bucket[tokenCount].measuredParagraphCount).toBe(expected);
+      }
+    }
   });
 });
 
@@ -67,7 +132,9 @@ describe("buildExp04ReportStats from committed results", () => {
     expect(report.slopes.canvas.max).toBe("0.87");
   });
 
-  it("matches N=2000 fixture divergence", () => {
+  it("exposes fixtures for every measured N", () => {
+    expect(report.fixtures.bpe[2000].measuredParagraphCount).toBe(9);
+    expect(report.fixtures.fixed[2000].measuredParagraphCount).toBe(15);
     expect(report.fixtureN2000.bpe).toEqual({
       chars: 5058,
       paragraphCount: 12,

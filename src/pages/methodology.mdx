@@ -4,6 +4,10 @@ title: Methodology
 description: How experiments in this lab are run, measured, and reported.
 ---
 
+import { buildExp04Fixtures } from "@/lib/figures/exp04-report";
+
+export const streamFixtures = buildExp04Fixtures();
+
 # Methodology
 
 This page documents how Experiment 01, [Experiment 02](/experiments/02-bulk),
@@ -331,19 +335,37 @@ font, and width. It does not claim to model a full chat UI.
 
 ### Chunk distribution and control mode
 
-Two chunk modes share the same generator, seed (`20261213`), and token
-counts (N = 250, 1000, 2000):
+Two chunk modes share the same generator, seed (`{streamFixtures.seed}`), and
+token counts (N = 250, 1000, 2000):
 
 - **`bpe-like`**: variable 1-8 character pieces with length weights peaking
   at 2-4 characters, space-prefixed subwords, and standalone punctuation.
 - **`fixed` (fixed-4)**: equal 4-character slices of generator text grown
   to N tokens.
 
-At N = 2000 the committed fixtures already diverge beyond chunk shape:
-`bpe-like` is 5058 characters across 12 paragraphs (vocabulary 478);
-`fixed-4` is 8000 characters across 16 paragraphs (vocabulary 552), about
-+58% more characters. Length, content, and chunk shape vary together, so
-these campaigns do not isolate one cause of the timing gaps.
+At N = 250 and N = 1000 both modes use vocabulary
+{streamFixtures.bpe[250].vocabularySize} and slice the same underlying reply
+text; the N = 250 text is an exact prefix of the N = 1000 text in each mode.
+Character counts after slicing are {streamFixtures.bpe[250].chars} /
+{streamFixtures.bpe[1000].chars} for `bpe-like` and
+{streamFixtures.fixed[250].chars} / {streamFixtures.fixed[1000].chars} for
+`fixed-4`.
+
+At N = 2000 the default eight paragraphs are too short, so the generator adds
+paragraphs, recalculates `heapsVocabularySize`, and regenerates the text from
+the start. `bpe-like` is then {streamFixtures.bpe[2000].chars} characters
+(vocabulary {streamFixtures.bpe[2000].vocabularySize}) with
+{streamFixtures.bpe[2000].measuredParagraphCount} measured paragraphs from
+{streamFixtures.bpe[2000].generatedParagraphCount} generated before slicing.
+`fixed-4` is {streamFixtures.fixed[2000].chars} characters (vocabulary
+{streamFixtures.fixed[2000].vocabularySize}) with
+{streamFixtures.fixed[2000].measuredParagraphCount} measured paragraphs from
+{streamFixtures.fixed[2000].generatedParagraphCount} generated before slicing.
+N = 2000 therefore does not share the N = 250 / N = 1000 text prefix.
+Within one (mode, N) cell, Pretext, DOM, and Canvas still measure the same
+fixture. Cross-N comparisons that include N = 2000 cross a text change.
+Length, content, vocabulary, and chunk shape vary together across modes and
+N, so these campaigns do not isolate one cause of the timing gaps.
 
 ### Frame-budget reference lines
 

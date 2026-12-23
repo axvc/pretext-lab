@@ -16,7 +16,7 @@ export const report = buildExp04ReportStats();
 export const c = report.cumulativeN2000;
 export const p = report.cumulativePrimary;
 export const slopes = report.slopes;
-export const fix = report.fixtureN2000;
+export const fixtures = report.fixtures;
 export const worst = report.worstToken;
 export const worstStrategyLabel =
   worst.strategy === "dom" ? "DOM" : worst.strategy === "pretext" ? "Pretext" : "Canvas";
@@ -58,7 +58,7 @@ Each strategy appends one token and returns the bubble height in CSS pixels:
   `measureText`, including emergency grapheme breaks that match
   `overflow-wrap: break-word`.
 
-Token counts are N = 250, 1000, and 2000. Seed is 20261213. The primary
+Token counts are N = 250, 1000, and 2000. Seed is {fixtures.seed}. The primary
 campaign is the evening bpe-like set `{report.primaryCampaignId}` (9 of 9
 accepted). The control is fixed-4 `{report.fixedCampaignId}` (9 of 9
 accepted). The morning bpe-like campaign `{report.morningCampaignId}` keeps
@@ -66,12 +66,26 @@ accepted). The morning bpe-like campaign `{report.morningCampaignId}` keeps
 Firefox canary runs on disk; those rejects stay rejected and are not the
 primary series.
 
-bpe-like and fixed-4 share the generator and seed only. At N = 2000, bpe-like
-is {fix.bpe.chars} characters across {fix.bpe.paragraphCount} paragraphs
-(vocabulary {fix.bpe.vocabularySize}). Fixed-4 is {fix.fixed.chars}
-characters across {fix.fixed.paragraphCount} paragraphs (vocabulary
-{fix.fixed.vocabularySize}). Length, content, and chunk shape vary together,
-so the two campaigns do not isolate chunk shape.
+bpe-like and fixed-4 share the generator and seed. At N = 250 and N = 1000
+both modes use vocabulary {fixtures.bpe[250].vocabularySize} and slice the
+same underlying reply text; the N = 250 text is an exact prefix of the
+N = 1000 text in each mode. At N = 2000 the generator expands the paragraph
+count, recalculates vocabulary, and regenerates the text from the start, so
+N = 2000 does not share that prefix. Character counts, vocabulary sizes, and
+paragraph counts therefore vary with N and mode, and the two campaigns do not
+isolate chunk shape alone.
+
+| N | bpe-like chars | bpe-like vocabulary | fixed-4 chars | fixed-4 vocabulary |
+| -- | -- | -- | -- | -- |
+| 250 | {fixtures.bpe[250].chars} | {fixtures.bpe[250].vocabularySize} | {fixtures.fixed[250].chars} | {fixtures.fixed[250].vocabularySize} |
+| 1000 | {fixtures.bpe[1000].chars} | {fixtures.bpe[1000].vocabularySize} | {fixtures.fixed[1000].chars} | {fixtures.fixed[1000].vocabularySize} |
+| 2000 | {fixtures.bpe[2000].chars} | {fixtures.bpe[2000].vocabularySize} | {fixtures.fixed[2000].chars} | {fixtures.fixed[2000].vocabularySize} |
+
+At N = 2000, bpe-like measures {fixtures.bpe[2000].measuredParagraphCount}
+paragraphs from {fixtures.bpe[2000].generatedParagraphCount} generated before
+slicing. Fixed-4 measures {fixtures.fixed[2000].measuredParagraphCount}
+paragraphs from {fixtures.fixed[2000].generatedParagraphCount} generated
+before slicing.
 
 ## Headline finding
 
@@ -148,8 +162,11 @@ primary bpe-like campaign:
 
 Pretext slopes sit above 1 in every browser. DOM spans below 1 in Safari
 ({slopes.dom.byBrowser.Safari}) through above 1 in Chrome and Firefox. Canvas
-stays below 1. Three measured sizes are too few to claim a closed-form growth
-law. The slopes describe this grid only.
+stays below 1. N = 250 and N = 1000 share a text prefix; N = 2000 is
+regenerated with a larger vocabulary, so the 250-to-2000 slopes compare
+different texts. Within one (mode, N) cell the three strategies still measure
+the same fixture. Three measured sizes are too few to claim a closed-form
+growth law. The slopes describe this grid only.
 
 ## What this does not show
 
@@ -169,9 +186,10 @@ negative. Two morning Firefox runs were rejected for canary drift beyond 10%
 and stay on record as rejected. The evening bpe-like campaign is the primary
 series.
 
-bpe-like and fixed-4 differ in character count and paragraph count at the
-same N, so timing gaps between those campaigns mix chunk shape with content
-length.
+bpe-like and fixed-4 differ in character count and measured paragraph count at
+the same N, and at N = 2000 both modes expand vocabulary and regenerate the
+text from the start. Timing gaps between those campaigns therefore mix chunk
+shape with content length and with that regeneration.
 
 Canvas here means cached word widths plus greedy wrap with break-word
 emergency splits. It ignores bidi, hyphenation, and shaping. Memory, paint,

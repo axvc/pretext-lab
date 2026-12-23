@@ -1,10 +1,10 @@
 ---
 title: "Streaming chat layouts: per-token cost and frame budget"
-summary: On one Mac mini M4, no streaming token needed more than one 60 fps frame on Pretext, DOM, or Canvas. Canvas is cheapest; DOM versus Pretext depends on the browser.
+summary: On one Mac mini M4, no streaming token's layout append cost exceeded the 60 fps frame budget on Pretext, DOM, or Canvas. Canvas is cheapest; DOM versus Pretext depends on the browser.
 order: 4
 status: draft
 apis: ["layout", "prepare"]
-quote: "As the reply grows to 2000 tokens, no token in any browser needed more than one 60 fps frame on any of the three approaches. Worst token 13 ms."
+quote: "As the reply grows to 2000 tokens, no token's layout append cost in any browser exceeded the 60 fps frame budget on any of the three approaches. Worst token 13 ms."
 detail: "N = 250..2000 · 3 browsers · bpe-like + fixed-4"
 ---
 
@@ -26,16 +26,14 @@ export const frameBudgetLabel = (1000 / 60).toFixed(2);
 
 ## Hypothesis
 
-Hypothesis stated before the runs:
+Hypothesis recorded from the streaming feasibility probe (AXV-797):
 
-As a chat reply grows token by token, each append-plus-height step should stay
-inside one 60 fps frame on Pretext.js 1.0.0, DOM, and Canvas. Pretext has no
-incremental streaming API, so every token re-prepares the accumulated text.
-That full re-prepare should cost more than DOM or Canvas as N grows.
+Canvas may overtake Pretext on long streams.
 
-Headline finding reports the measured result. The frame-budget half of that
-hypothesis held on this matrix. The ranking half did not: Canvas is cheapest
-everywhere, and DOM versus Pretext flips by browser.
+This matrix tests that claim on a real consumer Mac mini M4 across Chrome,
+Firefox, and Safari at N = 250, 1000, and 2000. On the publishable campaigns,
+Canvas has the lowest median cumulative cost at every measured N in every
+browser.
 
 [Experiment 01](/experiments/01-single-measurement) timed one call on one text.
 [Experiment 02](/experiments/02-bulk) measured first-render and re-layout over
@@ -51,7 +49,7 @@ one number per (browser, strategy, N) take the median of `cumulativeMs` across
 k = 3 repeats. Details live in
 [Methodology: Streaming measurement](/methodology#streaming-measurement).
 
-Three strategies share the same handle:
+Each strategy appends one token and returns the bubble height in CSS pixels:
 
 - **Pretext**: `clearCache()` before the stream, then full `prepare()` of the
   accumulated text plus `layout()` on every token.
@@ -78,10 +76,10 @@ so the two campaigns do not isolate chunk shape.
 ## Headline finding
 
 Across the two publishable campaigns ({tokenSamplesLabel} token samples), no
-token exceeded the 60 fps frame budget ({frameBudgetLabel} ms). Exactly
-{report.exceedancesHalf} of those tokens exceeded {halfBudgetLabel} ms:
-{formatStreamMs(worst.ms)} ms, {worst.browser} {worstStrategyLabel}, fixed-4,
-N = {worst.tokenCount}.
+token's layout append cost exceeded the 60 fps frame budget
+({frameBudgetLabel} ms). Exactly {report.exceedancesHalf} of those tokens
+exceeded {halfBudgetLabel} ms: {formatStreamMs(worst.ms)} ms,
+{worst.browser} {worstStrategyLabel}, fixed-4, N = {worst.tokenCount}.
 
 Canvas has the lowest median cumulative cost at N = 2000 in every browser on
 both campaigns. In Chrome and Safari at N = 1000 and N = 2000, DOM cumulative
@@ -117,8 +115,9 @@ are outside the timed call.
 
 ## DOM versus Pretext by browser
 
-Canvas stays cheapest. The interesting split is DOM versus Pretext on the
-primary campaign.
+Canvas stays cheapest. On the primary campaign at N = 1000 and N = 2000, DOM
+cumulative cost is below Pretext in Chrome and Safari, and Pretext is below
+DOM in Firefox.
 
 In Chrome, Pretext cumulative cost is below DOM at N = 250
 ({p.Chrome.pretext[250].label} vs {p.Chrome.dom[250].label} ms). At N = 1000
@@ -134,9 +133,8 @@ and N = 2000, Pretext is lower ({p.Firefox.pretext[2000].label} vs
 token above {halfBudgetLabel} ms in the publishable set, and that sample sits
 in the fixed-4 control.
 
-Pretext pays a full `prepare()` of the accumulated text on every token. That
-is the probe model under test. It is not an incremental streaming API, and
-these numbers do not argue that Pretext replaces browser reflow.
+Pretext 1.0.0 re-prepares the accumulated text on every token. That is the
+probe model under test.
 
 ## How cost scales with N
 

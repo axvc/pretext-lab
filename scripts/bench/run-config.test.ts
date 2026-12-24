@@ -11,10 +11,14 @@ import {
   bulkPlanKeys,
   bulkSampleCostsForRun,
   bulkSweepPlanKeys,
+  cellCountForMode,
   defaultBulkSweepParagraphCounts,
   defaultBulkSweepTrials,
   defaultStreamTokenCounts,
   flagPresent,
+  formatBenchRunStartLog,
+  maxDurationForSlotDeadline,
+  planKeysForMode,
   parseBenchMode,
   parseBrowsers,
   parseBulkCacheState,
@@ -225,6 +229,65 @@ describe("bulk-sweep plan helpers", () => {
   it("slotDeadlineMs gives bulk-sweep a generous wall", () => {
     const ms = slotDeadlineMs({ mode: "bulk-sweep", cellCount: 4, maxDurationMs: undefined });
     expect(ms).toBeGreaterThan(30 * 60_000);
+  });
+
+  it("planKeysForMode and cellCountForMode cover bulk-sweep cells", () => {
+    const keys = planKeysForMode({
+      mode: "bulk-sweep",
+      lengths: [],
+      paragraphCounts: [1000, 5000],
+      bulkScenarios: [],
+      bulkStrategies: [],
+      tokenCounts: [],
+      streamStrategies: [],
+      chunkMode: "bpe-like",
+      bulkSweepStrategies: ["canvas", "pretext"],
+      cacheState: "warm",
+    });
+    expect(keys).toEqual([
+      "canvas-sweep-warm-n1000",
+      "canvas-sweep-warm-n5000",
+      "pretext-sweep-warm-n1000",
+      "pretext-sweep-warm-n5000",
+    ]);
+    expect(
+      cellCountForMode({
+        mode: "bulk-sweep",
+        lengths: [],
+        paragraphCounts: [1000, 5000],
+        bulkScenarios: [],
+        bulkStrategies: [],
+        tokenCounts: [],
+        streamStrategies: [],
+        bulkSweepStrategies: ["canvas", "pretext"],
+      }),
+    ).toBe(4);
+    expect(
+      maxDurationForSlotDeadline({
+        mode: "bulk-sweep",
+        maxDurationMs: 60_000,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("formatBenchRunStartLog includes cache and trials for bulk-sweep", () => {
+    expect(
+      formatBenchRunStartLog({
+        mode: "bulk-sweep",
+        seed: 20261213,
+        campaignId: "exp02-bulk-sweep-cold",
+        kind: "benchmark",
+        headless: false,
+        allowTruncation: false,
+        cacheState: "cold",
+        paragraphCounts: [1000, 5000],
+        tokenCounts: [],
+        bulkSweepTrials: 25,
+        bulkSweepStrategies: ["canvas", "pretext"],
+        streamChunkMode: "bpe-like",
+        streamStrategies: [],
+      }),
+    ).toContain("cache=cold n=1000,5000 trials=25");
   });
 });
 

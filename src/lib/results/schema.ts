@@ -99,6 +99,120 @@ export const PageCellSchema = z
     }
   });
 
+type SchemaIssueCtx = {
+  addIssue: (issue: { code: "custom"; message: string }) => void;
+};
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
+function isNonNegInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+/**
+ * Extra checks for bulk-sweep page records (AXV-813).
+ *
+ * PageCellSchema stays loose so older Exp 01 / Exp 02 files still parse. When
+ * `config.mode` is `bulk-sweep`, this function requires the sweep axes:
+ * - config.kMax: last re-layout index (K) after one prepare
+ * - config.checkpoints: measured K values; must include 0 (prepare only)
+ * - config.trials: outer timed repetitions used for median and spread
+ * - each cell.widths: pane widths applied at K=1..kMax, so length equals kMax
+ * - each cell.prepareSamples: one timed prepare() wall per trial
+ * - each cell.checkpoints: one sample list per measured K, with matching nSamples
+ */
+function refineBulkSweepPage(
+  page: {
+    config: Record<string, unknown>;
+    cells: Array<Record<string, unknown> & { key: string; nSamples: number }>;
+  },
+  ctx: SchemaIssueCtx,
+): void {
+  const cfg = page.config;
+  if (!isPositiveInt(cfg.kMax)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "bulk-sweep config requires positive integer kMax",
+    });
+  }
+  if (!Array.isArray(cfg.checkpoints) || cfg.checkpoints.length < 1) {
+    ctx.addIssue({
+      code: "custom",
+      message: "bulk-sweep config requires checkpoints array",
+    });
+  } else if (!cfg.checkpoints.includes(0)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "bulk-sweep checkpoints must include 0",
+    });
+  }
+  if (!isPositiveInt(cfg.trials)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "bulk-sweep config requires positive integer trials",
+    });
+  }
+
+  for (const cell of page.cells) {
+    const label = `bulk-sweep cell ${cell.key}`;
+    if (!Array.isArray(cell.checkpoints)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label} requires checkpoints`,
+      });
+      continue;
+    }
+    if (!Array.isArray(cell.widths)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label} requires widths`,
+      });
+    } else if (isPositiveInt(cfg.kMax) && cell.widths.length !== cfg.kMax) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: widths.length must equal kMax`,
+      });
+    }
+    if (!Array.isArray(cell.prepareSamples)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label} requires prepareSamples`,
+      });
+    }
+
+    for (const raw of cell.checkpoints) {
+      const cp = raw as {
+        k?: unknown;
+        samples?: unknown;
+        nSamples?: unknown;
+      };
+      if (!isNonNegInt(cp.k)) {
+        ctx.addIssue({
+          code: "custom",
+          message: `${label}: checkpoint k must be a non-negative integer`,
+        });
+        break;
+      }
+      if (!Array.isArray(cp.samples) || typeof cp.nSamples !== "number") {
+        ctx.addIssue({
+          code: "custom",
+          message: `${label}: checkpoint K=${cp.k} requires samples and nSamples`,
+        });
+        break;
+      }
+      if (cp.samples.length !== cp.nSamples) {
+        ctx.addIssue({
+          code: "custom",
+          message: `${label}: checkpoint K=${cp.k} nSamples must equal samples.length`,
+        });
+        break;
+      }
+    }
+  }
+}
+
 export const PageRunRecordSchema = z
   .looseObject({
     schemaVersion: z.literal(1),
@@ -289,102 +403,13 @@ export const PageRunRecordSchema = z
 
     // Exp 02 bulk-sweep (AXV-813): cumulative prepare+layout checkpoints.
     if (mode === "bulk-sweep") {
-      const cfg = page.config as {
-        kMax?: unknown;
-        checkpoints?: unknown;
-        trials?: unknown;
-        cacheState?: unknown;
-      };
-      if (typeof cfg.kMax !== "number" || !Number.isInteger(cfg.kMax) || cfg.kMax < 1) {
-        ctx.addIssue({
-          code: "custom",
-          message: "bulk-sweep config requires positive integer kMax",
-        });
-      }
-      if (!Array.isArray(cfg.checkpoints) || cfg.checkpoints.length < 1) {
-        ctx.addIssue({
-          code: "custom",
-          message: "bulk-sweep config requires checkpoints array",
-        });
-      } else if (!cfg.checkpoints.includes(0)) {
-        ctx.addIssue({
-          code: "custom",
-          message: "bulk-sweep checkpoints must include 0",
-        });
-      }
-      if (typeof cfg.trials !== "number" || !Number.isInteger(cfg.trials) || cfg.trials < 1) {
-        ctx.addIssue({
-          code: "custom",
-          message: "bulk-sweep config requires positive integer trials",
-        });
-      }
-
-      for (const cell of page.cells) {
-        const sweepCell = cell as {
-          key: string;
-          checkpoints?: unknown;
-          widths?: unknown;
-          prepareSamples?: unknown;
-          trials?: unknown;
-          nSamples: number;
-        };
-        const label = `bulk-sweep cell ${sweepCell.key}`;
-        if (!Array.isArray(sweepCell.checkpoints)) {
-          ctx.addIssue({
-            code: "custom",
-            message: `${label} requires checkpoints`,
-          });
-          continue;
-        }
-        if (!Array.isArray(sweepCell.widths)) {
-          ctx.addIssue({
-            code: "custom",
-            message: `${label} requires widths`,
-          });
-        } else if (
-          typeof cfg.kMax === "number" &&
-          sweepCell.widths.length !== cfg.kMax
-        ) {
-          ctx.addIssue({
-            code: "custom",
-            message: `${label}: widths.length must equal kMax`,
-          });
-        }
-        if (!Array.isArray(sweepCell.prepareSamples)) {
-          ctx.addIssue({
-            code: "custom",
-            message: `${label} requires prepareSamples`,
-          });
-        }
-        for (const cp of sweepCell.checkpoints as Array<{
-          k?: unknown;
-          samples?: unknown;
-          nSamples?: unknown;
-          summary?: unknown;
-        }>) {
-          if (typeof cp.k !== "number" || !Number.isInteger(cp.k) || cp.k < 0) {
-            ctx.addIssue({
-              code: "custom",
-              message: `${label}: checkpoint k must be a non-negative integer`,
-            });
-            break;
-          }
-          if (!Array.isArray(cp.samples) || typeof cp.nSamples !== "number") {
-            ctx.addIssue({
-              code: "custom",
-              message: `${label}: checkpoint K=${String(cp.k)} requires samples and nSamples`,
-            });
-            break;
-          }
-          if (cp.samples.length !== cp.nSamples) {
-            ctx.addIssue({
-              code: "custom",
-              message: `${label}: checkpoint K=${cp.k} nSamples must equal samples.length`,
-            });
-            break;
-          }
-        }
-      }
+      refineBulkSweepPage(
+        page as {
+          config: Record<string, unknown>;
+          cells: Array<Record<string, unknown> & { key: string; nSamples: number }>;
+        },
+        ctx,
+      );
     }
   });
 

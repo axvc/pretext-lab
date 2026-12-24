@@ -40,10 +40,9 @@ import {
   type DevtoolsProbe,
 } from "./browsers";
 import {
-  bulkSweepCampaignConfig,
+  campaignManifestConfig,
   createManifest,
   planCampaign,
-  streamCampaignConfig,
   type Manifest,
 } from "./campaign";
 import { sleep, withDeadline } from "./deadline";
@@ -91,10 +90,14 @@ import {
   bulkPlanKeys,
   bulkSampleCostsForRun,
   bulkSweepPlanKeys,
+  cellCountForMode,
   defaultBulkSweepParagraphCounts,
   defaultBulkSweepTrials,
   defaultStreamTokenCounts,
   flagPresent,
+  formatBenchRunStartLog,
+  maxDurationForSlotDeadline,
+  modeOmitsExp01DurationDefaults,
   parseBenchMode,
   parseBrowsers,
   parseBulkScenarios,
@@ -103,12 +106,13 @@ import {
   parseNumberList,
   parseStreamChunkMode,
   parseStreamStrategies,
+  planKeysForMode,
   resolveBulkCacheStateFlag,
   resolveBulkCanaryParagraphCount,
-  singlePlanKeys,
   slotDeadlineMs,
   STREAM_CANARY_PARAGRAPH_COUNT,
   streamPlanKeys,
+  warmupDefaultForMode,
   type BulkPageOpts,
   type BulkSweepPageOpts,
   type SinglePageOpts,
@@ -724,18 +728,14 @@ Stream chunking:
 
   // Mode-specific defaults. Exp 01 keeps historical CLI defaults. Bulk/stream/sweep
   // omit maxDurationMs unless the caller sets them so in-page planners decide.
-  const warmupDefault =
-    mode === "bulk" || mode === "bulk-sweep" ? 5 : mode === "stream" ? 0 : 500;
+  const warmupDefault = warmupDefaultForMode(mode);
   const warmup = Number(values.warmup ?? String(warmupDefault));
   const iterationsExplicit = flagPresent(flags, "iterations");
   const maxDurationExplicit = flagPresent(flags, "max-duration-ms");
-  const iterations = Number(
-    values.iterations ??
-      (mode === "bulk" || mode === "stream" || mode === "bulk-sweep" ? "0" : "1000"),
-  );
+  const omitExp01DurationDefaults = modeOmitsExp01DurationDefaults(mode);
+  const iterations = Number(values.iterations ?? (omitExp01DurationDefaults ? "0" : "1000"));
   const maxDurationMs = Number(
-    values["max-duration-ms"] ??
-      (mode === "bulk" || mode === "stream" || mode === "bulk-sweep" ? "0" : "60000"),
+    values["max-duration-ms"] ?? (omitExp01DurationDefaults ? "0" : "60000"),
   );
   const bulkIterations = mode === "bulk" && iterationsExplicit ? iterations : undefined;
   const bulkMaxDurationMs = mode === "bulk" && maxDurationExplicit ? maxDurationMs : undefined;
@@ -807,24 +807,36 @@ Stream chunking:
   }
 
   console.log(
-    mode === "bulk"
-      ? `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation} cache=${cacheState} n=${paragraphCounts.join(",")}`
-      : mode === "bulk-sweep"
-        ? `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation} cache=${cacheState} n=${paragraphCounts.join(",")} trials=${bulkSweepTrials} strategies=${bulkSweepStrategies.join(",")}`
-        : mode === "stream"
-          ? `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation} n=${tokenCounts.join(",")} chunkMode=${streamChunkMode} strategies=${streamStrategies.join(",")}`
-          : `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation}`,
+    formatBenchRunStartLog({
+      mode,
+      seed,
+      campaignId,
+      kind,
+      headless,
+      allowTruncation,
+      cacheState,
+      paragraphCounts,
+      tokenCounts,
+      bulkSweepTrials,
+      bulkSweepStrategies,
+      streamChunkMode,
+      streamStrategies,
+    }),
   );
 
   // Static budget preflight when --sample-cost-ms covers planned cells.
-  const planKeys =
-    mode === "bulk"
-      ? bulkPlanKeys(paragraphCounts, bulkScenarios, bulkStrategies)
-      : mode === "bulk-sweep"
-        ? bulkSweepPlanKeys(paragraphCounts, bulkSweepStrategies, cacheState)
-        : mode === "stream"
-          ? streamPlanKeys(tokenCounts, streamStrategies, streamChunkMode)
-          : singlePlanKeys(lengths);
+  const planKeys = planKeysForMode({
+    mode,
+    lengths,
+    paragraphCounts,
+    bulkScenarios,
+    bulkStrategies,
+    tokenCounts,
+    streamStrategies,
+    chunkMode: streamChunkMode,
+    bulkSweepStrategies,
+    cacheState,
+  });
   const planWithCosts = planKeys
     .filter((key) => sampleCostMsByKey[key] !== undefined)
     .map((key) => ({ key, sampleMs: sampleCostMsByKey[key]! }));
@@ -954,85 +966,59 @@ Stream chunking:
       campaignId,
       seed,
       kind,
-      config:
-        mode === "stream"
-          ? streamCampaignConfig({
-              tokenCounts,
-              strategies: streamStrategies,
-              chunkMode: streamChunkMode,
-              fixedChunkSize: streamFixedChunkSize,
-              warmup,
-              maxDurationMs: streamMaxDurationMs ?? null,
-              cooldownMs,
-              betweenRunsMs,
-              headless,
-              browsers,
-              repeats,
-            })
-          : mode === "bulk-sweep"
-            ? bulkSweepCampaignConfig({
-                paragraphCounts,
-                strategies: bulkSweepStrategies,
-                cacheState,
-                trials: bulkSweepTrials,
-                warmup,
-                cooldownMs,
-                betweenRunsMs,
-                headless,
-                browsers,
-                repeats,
-                seed,
-              })
-            : {
-                mode,
-                experiment: mode === "bulk" ? "02-bulk-harness" : experiment,
-                browsers,
-                repeats,
-                ...(mode === "bulk"
-                  ? {
-                      paragraphCounts,
-                      scenarios: bulkScenarios,
-                      strategies: bulkStrategies,
-                      identical,
-                      cacheState,
-                      iterations: bulkIterations ?? null,
-                      maxDurationMs: bulkMaxDurationMs ?? null,
-                    }
-                  : {
-                      lengths,
-                      iterations,
-                      maxDurationMs,
-                      batchSize: batchSize ?? null,
-                    }),
-                warmup,
-                cooldownMs,
-                betweenRunsMs,
-                headless,
-              },
+      config: campaignManifestConfig({
+        mode,
+        experiment,
+        browsers,
+        repeats,
+        warmup,
+        cooldownMs,
+        betweenRunsMs,
+        headless,
+        lengths,
+        iterations,
+        maxDurationMs,
+        batchSize,
+        paragraphCounts,
+        scenarios: bulkScenarios,
+        bulkStrategies,
+        identical,
+        cacheState,
+        bulkIterations,
+        bulkMaxDurationMs,
+        tokenCounts,
+        streamStrategies,
+        chunkMode: streamChunkMode,
+        fixedChunkSize: streamFixedChunkSize,
+        streamMaxDurationMs,
+        bulkSweepStrategies,
+        bulkSweepTrials,
+        seed,
+      }),
       slots,
     });
     const campaignPath = path.join(paths(root).local, "campaigns", `${campaignId}.json`);
     writeJson(campaignPath, manifest);
 
-    const cellsEstimate =
-      mode === "bulk"
-        ? paragraphCounts.length * bulkScenarios.length * bulkStrategies.length
-        : mode === "bulk-sweep"
-          ? paragraphCounts.length * bulkSweepStrategies.length
-          : mode === "stream"
-            ? tokenCounts.length * streamStrategies.length
-            : lengths.length * 3; // dom, canvas, pretext
+    const cellsEstimate = cellCountForMode({
+      mode,
+      lengths,
+      paragraphCounts,
+      bulkScenarios,
+      bulkStrategies,
+      tokenCounts,
+      streamStrategies,
+      bulkSweepStrategies,
+    });
     const deadlineMs = slotDeadlineMs({
       mode,
       cellCount: cellsEstimate,
-      maxDurationMs:
-        mode === "bulk"
-          ? bulkMaxDurationMs
-          : mode === "stream"
-            ? streamMaxDurationMs
-            : mode === "bulk-sweep"
-              ? undefined
-              : maxDurationMs,
+      maxDurationMs: maxDurationForSlotDeadline({
+        mode,
+        maxDurationMs,
+        bulkMaxDurationMs,
+        streamMaxDurationMs,
+      }),
     });
 
     const summaryRows: Array<{

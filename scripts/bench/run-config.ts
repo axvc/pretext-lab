@@ -503,6 +503,111 @@ export function bulkSweepPlanKeys(
   return keys;
 }
 
+export function warmupDefaultForMode(mode: BenchMode): number {
+  if (mode === "bulk" || mode === "bulk-sweep") return 5;
+  if (mode === "stream") return 0;
+  return 500;
+}
+
+/** Bulk, stream, and bulk-sweep omit historical Exp 01 iteration/duration defaults. */
+export function modeOmitsExp01DurationDefaults(mode: BenchMode): boolean {
+  return mode === "bulk" || mode === "stream" || mode === "bulk-sweep";
+}
+
+export function planKeysForMode(input: {
+  mode: BenchMode;
+  lengths: number[];
+  paragraphCounts: number[];
+  bulkScenarios: readonly BulkScenario[];
+  bulkStrategies: readonly BulkStrategyName[];
+  tokenCounts: number[];
+  streamStrategies: readonly StreamStrategyName[];
+  chunkMode: StreamChunkMode;
+  bulkSweepStrategies: readonly BulkSweepStrategyName[];
+  cacheState: BulkCacheState;
+}): string[] {
+  if (input.mode === "bulk") {
+    return bulkPlanKeys(input.paragraphCounts, input.bulkScenarios, input.bulkStrategies);
+  }
+  if (input.mode === "bulk-sweep") {
+    return bulkSweepPlanKeys(input.paragraphCounts, input.bulkSweepStrategies, input.cacheState);
+  }
+  if (input.mode === "stream") {
+    return streamPlanKeys(input.tokenCounts, input.streamStrategies, input.chunkMode);
+  }
+  return singlePlanKeys(input.lengths);
+}
+
+export function cellCountForMode(input: {
+  mode: BenchMode;
+  lengths: number[];
+  paragraphCounts: number[];
+  bulkScenarios: readonly BulkScenario[];
+  bulkStrategies: readonly BulkStrategyName[];
+  tokenCounts: number[];
+  streamStrategies: readonly StreamStrategyName[];
+  bulkSweepStrategies: readonly BulkSweepStrategyName[];
+}): number {
+  if (input.mode === "bulk") {
+    return input.paragraphCounts.length * input.bulkScenarios.length * input.bulkStrategies.length;
+  }
+  if (input.mode === "bulk-sweep") {
+    return input.paragraphCounts.length * input.bulkSweepStrategies.length;
+  }
+  if (input.mode === "stream") {
+    return input.tokenCounts.length * input.streamStrategies.length;
+  }
+  return input.lengths.length * 3;
+}
+
+export function maxDurationForSlotDeadline(input: {
+  mode: BenchMode;
+  maxDurationMs: number;
+  bulkMaxDurationMs?: number;
+  streamMaxDurationMs?: number;
+}): number | undefined {
+  if (input.mode === "bulk") return input.bulkMaxDurationMs;
+  if (input.mode === "stream") return input.streamMaxDurationMs;
+  if (input.mode === "bulk-sweep") return undefined;
+  return input.maxDurationMs;
+}
+
+export function formatBenchRunStartLog(input: {
+  mode: BenchMode;
+  seed: number;
+  campaignId: string;
+  kind: string;
+  headless: boolean;
+  allowTruncation: boolean;
+  cacheState: BulkCacheState;
+  paragraphCounts: number[];
+  tokenCounts: number[];
+  bulkSweepTrials: number;
+  bulkSweepStrategies: readonly BulkSweepStrategyName[];
+  streamChunkMode: StreamChunkMode;
+  streamStrategies: readonly StreamStrategyName[];
+}): string {
+  const base =
+    `mode=${input.mode} seed=${input.seed} campaign=${input.campaignId} ` +
+    `kind=${input.kind} headless=${input.headless} allowTruncation=${input.allowTruncation}`;
+  if (input.mode === "bulk") {
+    return `${base} cache=${input.cacheState} n=${input.paragraphCounts.join(",")}`;
+  }
+  if (input.mode === "bulk-sweep") {
+    return (
+      `${base} cache=${input.cacheState} n=${input.paragraphCounts.join(",")} ` +
+      `trials=${input.bulkSweepTrials} strategies=${input.bulkSweepStrategies.join(",")}`
+    );
+  }
+  if (input.mode === "stream") {
+    return (
+      `${base} n=${input.tokenCounts.join(",")} chunkMode=${input.streamChunkMode} ` +
+      `strategies=${input.streamStrategies.join(",")}`
+    );
+  }
+  return base;
+}
+
 /**
  * Sample costs passed into `runBulk`. Only intentional CLI `--sample-cost-ms`
  * overrides. Runner estimate results must not be merged in: a present key makes

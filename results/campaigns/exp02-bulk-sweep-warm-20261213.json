@@ -1,0 +1,53 @@
+{
+  "campaignId": "exp02-bulk-sweep-warm-20261213",
+  "seed": 20261213,
+  "startedAt": "2026-12-24T08:32:32.104Z",
+  "kind": "benchmark",
+  "config": {
+    "mode": "bulk-sweep",
+    "experiment": "02-bulk-sweep",
+    "browsers": [
+      "chrome",
+      "firefox",
+      "safari"
+    ],
+    "repeats": 1,
+    "paragraphCounts": [
+      1000,
+      5000
+    ],
+    "strategies": [
+      "canvas",
+      "pretext"
+    ],
+    "identical": false,
+    "cacheState": "warm",
+    "trials": 25,
+    "workCells": 4,
+    "warmup": 5,
+    "cooldownMs": 500,
+    "betweenRunsMs": 30000,
+    "headless": false,
+    "seed": 20261213
+  },
+  "slots": [
+    {
+      "browser": "safari",
+      "repeat": 1,
+      "status": "done",
+      "runId": "20261224T083402Z_mac-mini-m4_safari-27.0.1_6680"
+    },
+    {
+      "browser": "chrome",
+      "repeat": 1,
+      "status": "failed",
+      "error": "invalid run record:\n  host.idleGate.status: kind=benchmark requires the idle gate to have passed"
+    },
+    {
+      "browser": "firefox",
+      "repeat": 1,
+      "status": "done",
+      "runId": "20261224T084200Z_mac-mini-m4_firefox-161.0.1_e126"
+    }
+  ]
+}

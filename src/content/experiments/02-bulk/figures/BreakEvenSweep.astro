@@ -1,0 +1,196 @@
+---
+import BulkSweepBreakEvenChart from "@/components/BulkSweepBreakEvenChart";
+import {
+  loadExp02SweepMeasured,
+  loadExp02SweepProjections,
+} from "@/lib/figures/load-exp02-sweep";
+import { EXP02_SWEEP_CAMPAIGN_IDS } from "@/lib/figures/exp02-sweep-measured";
+
+const series = loadExp02SweepMeasured();
+const projections = loadExp02SweepProjections();
+
+const chartSeries = series.map((s) => ({
+  ...s,
+  // Strip bulky prepare sample arrays from the client payload.
+  canvasPrepare: {
+    mean: s.canvasPrepare.mean,
+    stdDev: s.canvasPrepare.stdDev,
+    samples: null,
+  },
+}));
+---
+
+<figure class="break-even-sweep">
+  <BulkSweepBreakEvenChart client:load series={chartSeries} projections={projections} />
+  <figcaption class="break-even-sweep__source">
+    Campaigns {EXP02_SWEEP_CAMPAIGN_IDS.join(", ")}: one accepted run per browser and
+    cache condition on a real consumer Mac mini M4 (seed 20261213, trials=25, kind=benchmark,
+    commit 64d12dd). Cumulative cost is prepare plus layouts through K. Markers show the
+    interpolated break-even K from findSweepBreakEven. Solid lines are Pretext; dashed lines
+    are Canvas.
+  </figcaption>
+</figure>
+
+<style>
+  .break-even-sweep {
+    margin: 1.5rem 0 2.5rem;
+    width: 100%;
+  }
+
+  .break-even-sweep__source {
+    margin-top: 14px;
+    color: var(--color-muted);
+    font-family: var(--font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  :global(.sweep-chart__controls) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 18px 28px;
+    margin-bottom: 16px;
+  }
+
+  :global(.sweep-chart__control) {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  :global(.sweep-chart__control-label) {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--color-muted);
+    text-transform: uppercase;
+    letter-spacing: 1.2px;
+  }
+
+  :global(.sweep-chart__segment) {
+    display: inline-flex;
+    border: 1px solid var(--color-border);
+  }
+
+  :global(.sweep-chart__seg-btn) {
+    appearance: none;
+    background: transparent;
+    border: 0;
+    margin: 0;
+    padding: 6px 12px;
+    font-family: var(--font-mono);
+    font-size: 13px;
+    color: var(--color-muted);
+    cursor: pointer;
+  }
+
+  :global(.sweep-chart__seg-btn--active) {
+    background: var(--color-surface);
+    color: var(--color-fg);
+  }
+
+  :global(.sweep-chart__legend) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 14px 20px;
+    margin-bottom: 12px;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    color: var(--color-muted);
+  }
+
+  :global(.sweep-chart__legend-item) {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+  }
+
+  :global(.sweep-chart__swatch) {
+    width: 12px;
+    height: 12px;
+    display: inline-block;
+  }
+
+  :global(.sweep-chart__legend-sub) {
+    color: var(--color-dim);
+  }
+
+  :global(.sweep-chart__svg) {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-width: 100%;
+  }
+
+  :global(.sweep-chart__grid) {
+    stroke: var(--color-border);
+    stroke-width: 0.5;
+  }
+
+  :global(.sweep-chart__axis) {
+    stroke: var(--color-dim);
+    stroke-width: 1;
+  }
+
+  :global(.sweep-chart__tick),
+  :global(.sweep-chart__callout) {
+    font-family: var(--font-mono);
+    font-size: 11px;
+    font-feature-settings: "tnum" 1;
+    fill: var(--color-muted);
+  }
+
+  :global(.sweep-chart__title) {
+    font-family: var(--font-serif);
+    font-size: 15px;
+    font-weight: 600;
+    fill: var(--color-fg);
+  }
+
+  :global(.sweep-chart__axis-label) {
+    font-family: var(--font-mono);
+    font-size: 12px;
+    fill: var(--color-fg);
+  }
+
+  :global(.sweep-chart__table-wrap) {
+    margin-top: 18px;
+    overflow-x: auto;
+  }
+
+  :global(.sweep-chart__table) {
+    width: 100%;
+    border-collapse: collapse;
+    font-family: var(--font-mono);
+    font-size: 12px;
+    font-feature-settings: "tnum" 1;
+    color: var(--color-fg);
+  }
+
+  :global(.sweep-chart__caption) {
+    caption-side: bottom;
+    text-align: left;
+    padding-top: 10px;
+    color: var(--color-muted);
+    line-height: 1.55;
+  }
+
+  :global(.sweep-chart__table th),
+  :global(.sweep-chart__table td) {
+    text-align: left;
+    padding: 7px 10px 7px 0;
+    border-bottom: 1px solid var(--color-border);
+  }
+
+  :global(.sweep-chart__table th) {
+    color: var(--color-muted);
+    font-weight: 500;
+    text-transform: uppercase;
+    letter-spacing: 1px;
+    font-size: 11px;
+  }
+
+  :global(.sweep-chart__table tr[data-active="true"] td) {
+    color: var(--color-fg);
+    background: color-mix(in srgb, var(--color-surface) 70%, transparent);
+  }
+</style>

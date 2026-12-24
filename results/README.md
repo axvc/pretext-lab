@@ -8,6 +8,8 @@ results/
   index.jsonl          one line per committed run, append-only
   EXPERIMENT_LOG.md    human-readable log, newest on top, append-only
   runs/<experiment>/   one JSON file per run: <runId>.json
+  campaigns/           optional committed campaign manifests from bench:run
+  idle-gate-failed/    optional committed idle-gate failure evidence (not run records)
   local/               gitignored: candidates, smoke and exploratory output, Playwright reports
 ```
 

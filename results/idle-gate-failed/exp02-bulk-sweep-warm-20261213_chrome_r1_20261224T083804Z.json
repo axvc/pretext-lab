@@ -1,0 +1,22 @@
+{
+  "phase": "stored",
+  "campaignId": "exp02-bulk-sweep-warm-20261213",
+  "browser": "chrome",
+  "repeat": 1,
+  "kind": "benchmark",
+  "source": "post-launch",
+  "idleGate": {
+    "status": "failed",
+    "rules": [
+      "loadavg1<4",
+      "power=AC",
+      "otherCpuMachinePct<20",
+      "thermal=nominal",
+      "hidIdleSec>=120"
+    ],
+    "failures": [
+      "loadavg1 5.35 >= 4"
+    ],
+    "otherCpuMachinePct": 8.409999999999995
+  }
+}

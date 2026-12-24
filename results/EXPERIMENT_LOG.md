@@ -5,6 +5,36 @@ Add entries with `pnpm results:log`, not by hand.
 
 <!-- entries: newest first, never edited; a correction is a new entry -->
 
+## 2026-12-24 12:11 MSK - Exp 02 bulk-sweep warm Chrome retry on main 64d12dd (campaign exp02-bulk-sweep-warm-chrome-20261213)
+- Goal: Complete the missing Chrome warm bulk-sweep cells for AXV-813 after the idle-gate failure on exp02-bulk-sweep-warm-20261213.
+- Setup: Real consumer Mac mini M4, macOS 27.0.1, Chrome 159.0.8154.113. Headed stock Chrome, DevTools closed, idle gate passed. Production build of main 64d12dd, Pretext 1.0.0, seed 20261213, --mode bulk-sweep --kind benchmark --cache warm --browsers chrome --n 1000,5000 --trials 25.
+- Runs: 1 (3270 accepted)
+- Result: 1 of 1 run accepted. Chrome warm break-even K: 6.73 at N=1000, 7.04 at N=5000 (Canvas prepare 28.40 ms vs Pretext prepare 76.20 ms at N=5000).
+- Anomalies: None on this targeted campaign. Prior idle-gate failure remains under results/idle-gate-failed/.
+- Decision: Accept the Chrome warm run. Together with the cold campaign and the Firefox/Safari warm campaign this completes the 12/12 published sweep matrix.
+- Next: Ship Exp 02 addendum chart and prose; do not merge this PR from an agent.
+
+
+## 2026-12-24 12:11 MSK - Exp 02 bulk-sweep warm matrix on main 64d12dd (campaign exp02-bulk-sweep-warm-20261213)
+- Goal: Measure Pretext vs Canvas cumulative break-even K on warm cache for AXV-813 (Firefox and Safari; Chrome slot failed idle gate).
+- Setup: Real consumer Mac mini M4, macOS 27.0.1, Firefox 161.0.1, Safari 27.0.1. Headed stock browsers, DevTools closed. Production build of main 64d12dd, Pretext 1.0.0, seed 20261213, --mode bulk-sweep --kind benchmark --cache warm --n 1000,5000 --trials 25.
+- Runs: 2 (6680 accepted, e126 accepted)
+- Result: 2 of 3 browser slots accepted (Firefox, Safari). Warm break-even K: Firefox 7.10/7.00, Safari 7.25/8.67 (N=1000/N=5000).
+- Anomalies: Chrome warm slot failed the host idle gate (loadavg1 5.35 >= 4). Evidence kept under results/idle-gate-failed/ and is not a run record. Chrome completed later in exp02-bulk-sweep-warm-chrome-20261213.
+- Decision: Accept Firefox and Safari warm runs. Keep idle-gate failure evidence. Do not invent a Chrome warm row in this campaign.
+- Next: Accept targeted Chrome warm campaign; publish Exp 02 addendum.
+
+
+## 2026-12-24 12:11 MSK - Exp 02 bulk-sweep cold matrix on main 64d12dd (campaign exp02-bulk-sweep-cold-20261213)
+- Goal: Measure Pretext vs Canvas cumulative prepare-plus-layout break-even K on cold cache for AXV-813 (N=1000 and N=5000, three browsers).
+- Setup: Real consumer Mac mini M4, macOS 27.0.1, Chrome 159.0.8154.113, Firefox 161.0.1, Safari 27.0.1. Headed stock browsers, DevTools closed, idle gate passed. Production build of main 64d12dd (gitDirty false), Pretext 1.0.0, seed 20261213, --mode bulk-sweep --kind benchmark --cache cold --n 1000,5000 --trials 25.
+- Runs: 3 (361c accepted, 5f81 accepted, a0dc accepted)
+- Result: 3 of 3 runs accepted (one per browser). 12 cold cells covered (canvas/pretext x N=1000/5000).
+- Anomalies: Safari cold N=1000 Canvas prepare was bimodal across 25 trials (first 16 near 44-47 ms, then about 5-7 ms; mean 31.36, stdDev 19.03), so measured break-even is K=0 (pretext-ahead-at-zero). Safari cold N=5000 ran after Canvas had warmed (stdDev 1.16) and crossed at K=14.40.
+- Decision: Accept all 3 cold runs as the cold half of the AXV-813 sweep matrix.
+- Next: Pair with warm campaigns exp02-bulk-sweep-warm-20261213 and exp02-bulk-sweep-warm-chrome-20261213; publish Exp 02 addendum chart in the same PR.
+
+
 ## 2026-12-22 23:16 MSK - Exp 04 stream bpe-like re-run on main 662d3f3 (campaign exp04-stream-bpe2-20261222)
 - Goal: Re-run the Exp 04 bpe-like streaming matrix for AXV-802 after PR #50 landed on main 662d3f3, replacing the incomplete morning bpe-like campaign as the primary bpe-like dataset.
 - Setup: Real consumer Mac mini M4, macOS 27.0.1, Chrome 159.0.8154.113, Firefox 161.0.1, Safari 27.0.1. Headed stock browsers, DevTools closed, idle gate passed for all runs. Production build of main 662d3f3 (gitDirty false, merged PR #50), Pretext 1.0.0, self-hosted Inter 4.1 resolved, seed 20261213, --mode stream --kind benchmark --n 250,1000,2000 --strategies dom,canvas,pretext --chunk-mode bpe-like --repeats 3 --allow-truncation.

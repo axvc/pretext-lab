@@ -1,23 +1,169 @@
 ---
 title: "Streaming chat layouts: per-token cost and frame budget"
-summary: Draft figure host for Experiment 04. Per-token latency and frame-budget charts load from committed stream runs on a consumer Mac mini M4.
+summary: On one Mac mini M4, no streaming token's layout append cost exceeded the 60 fps frame budget on Pretext, DOM, or Canvas. Canvas is cheapest; DOM versus Pretext depends on the browser.
 order: 4
 status: draft
 apis: ["layout", "prepare"]
+quote: "As the reply grows to 2000 tokens, no token's layout append cost in any browser exceeded the 60 fps frame budget on any of the three approaches. Worst token 13 ms."
 detail: "N = 250..2000 · 3 browsers · bpe-like + fixed-4"
 ---
 
 import PerTokenLatency from "./figures/PerTokenLatency.astro";
 import FrameBudget from "./figures/FrameBudget.astro";
+import { buildExp04ReportStats, formatStreamMs } from "@/lib/figures/exp04-report";
 
-Draft page for Experiment 04 figures (AXV-804, AXV-805). The article write-up is a
-separate issue. Measurement definitions live in
+export const report = buildExp04ReportStats();
+export const c = report.cumulativeN2000;
+export const p = report.cumulativePrimary;
+export const slopes = report.slopes;
+export const fixtures = report.fixtures;
+export const worst = report.worstToken;
+export const worstStrategyLabel =
+  worst.strategy === "dom" ? "DOM" : worst.strategy === "pretext" ? "Pretext" : "Canvas";
+export const tokenSamplesLabel = report.tokenSamplesPublishable.toLocaleString("en-US");
+export const halfBudgetLabel = (1000 / 120).toFixed(2);
+export const frameBudgetLabel = (1000 / 60).toFixed(2);
+
+## Hypothesis
+
+Hypothesis recorded during the streaming feasibility probe:
+
+Canvas may overtake Pretext on long streams.
+
+This matrix tests that claim on a real consumer Mac mini M4 across Chrome,
+Firefox, and Safari at N = 250, 1000, and 2000. On the publishable campaigns,
+Canvas has the lowest median cumulative cost at every measured N in every
+browser.
+
+[Experiment 01](/experiments/01-single-measurement) timed one call on one text.
+[Experiment 02](/experiments/02-bulk) measured first-render and re-layout over
+many paragraphs. This page measures the streaming case: each token appends a
+chunk, then the harness asks for the bubble height again.
+
+## Method
+
+One sample is one token append plus a height recalculation at a fixed 600px
+bubble width, with `batchSize: 1`. `samples[i]` is the wall time of token index
+`i`. `cumulativeMs` is the sum of those walls for the cell. Figures that need
+one number per (browser, strategy, N) take the median of `cumulativeMs` across
+k = 3 repeats. Details live in
 [Methodology: Streaming measurement](/methodology#streaming-measurement).
+
+Each strategy appends one token and returns the bubble height in CSS pixels:
+
+- **Pretext**: `clearCache()` before the stream, then full `prepare()` of the
+  accumulated text plus `layout()` on every token.
+- **DOM**: `appendData` on a live text node, then `offsetHeight`.
+- **Canvas**: incremental greedy wrapping from the last line with
+  `measureText`, including emergency grapheme breaks that match
+  `overflow-wrap: break-word`.
+
+Token counts are N = 250, 1000, and 2000. Seed is {fixtures.seed}. The primary
+campaign is the evening bpe-like set `{report.primaryCampaignId}` (9 of 9
+accepted). The control is fixed-4 `{report.fixedCampaignId}` (9 of 9
+accepted). The morning bpe-like campaign `{report.morningCampaignId}` keeps
+{report.morningAccepted} accepted runs and {report.morningRejected} rejected
+Firefox canary runs on disk; those rejects stay rejected and are not the
+primary series.
+
+bpe-like and fixed-4 share the generator and seed. At N = 250 and N = 1000
+both modes use vocabulary {fixtures.bpe[250].vocabularySize} and slice the
+same underlying reply text; the N = 250 text is an exact prefix of the
+N = 1000 text in each mode. At N = 2000 the generator expands the paragraph
+count, recalculates vocabulary, and regenerates the text from the start, so
+N = 2000 does not share that prefix. Character counts, vocabulary sizes, and
+paragraph counts therefore vary with N and mode, and the two campaigns do not
+isolate chunk shape alone.
+
+| N | bpe-like chars | bpe-like vocabulary | fixed-4 chars | fixed-4 vocabulary |
+| -- | -- | -- | -- | -- |
+| 250 | {fixtures.bpe[250].chars} | {fixtures.bpe[250].vocabularySize} | {fixtures.fixed[250].chars} | {fixtures.fixed[250].vocabularySize} |
+| 1000 | {fixtures.bpe[1000].chars} | {fixtures.bpe[1000].vocabularySize} | {fixtures.fixed[1000].chars} | {fixtures.fixed[1000].vocabularySize} |
+| 2000 | {fixtures.bpe[2000].chars} | {fixtures.bpe[2000].vocabularySize} | {fixtures.fixed[2000].chars} | {fixtures.fixed[2000].vocabularySize} |
+
+At N = 2000, bpe-like measures {fixtures.bpe[2000].measuredParagraphCount}
+paragraphs from {fixtures.bpe[2000].generatedParagraphCount} generated before
+slicing. Fixed-4 measures {fixtures.fixed[2000].measuredParagraphCount}
+paragraphs from {fixtures.fixed[2000].generatedParagraphCount} generated
+before slicing.
+
+## Headline finding
+
+Across the two publishable campaigns ({tokenSamplesLabel} token samples), no
+token's layout append cost exceeded the 60 fps frame budget
+({frameBudgetLabel} ms). Exactly {report.exceedancesHalf} of those tokens
+exceeded {halfBudgetLabel} ms: {formatStreamMs(worst.ms)} ms,
+{worst.browser} {worstStrategyLabel}, fixed-4, N = {worst.tokenCount}.
+
+Canvas has the lowest median cumulative cost at N = 2000 in every browser on
+both campaigns. In Chrome and Safari at N = 1000 and N = 2000, DOM cumulative
+cost is below Pretext. In Firefox, Pretext is below DOM at those same sizes.
+
+| Browser | Canvas (bpe / fixed-4) | DOM (bpe / fixed-4) | Pretext (bpe / fixed-4) |
+| -- | -- | -- | -- |
+| Chrome | {c.Chrome.canvas.bpe} / {c.Chrome.canvas.fixed} | {c.Chrome.dom.bpe} / {c.Chrome.dom.fixed} | {c.Chrome.pretext.bpe} / {c.Chrome.pretext.fixed} |
+| Safari | {c.Safari.canvas.bpe} / {c.Safari.canvas.fixed} | {c.Safari.dom.bpe} / {c.Safari.dom.fixed} | {c.Safari.pretext.bpe} / {c.Safari.pretext.fixed} |
+| Firefox | {c.Firefox.canvas.bpe} / {c.Firefox.canvas.fixed} | {c.Firefox.dom.bpe} / {c.Firefox.dom.fixed} | {c.Firefox.pretext.bpe} / {c.Firefox.pretext.fixed} |
+
+Median `cumulativeMs` at N = 2000, ms. Fixed-4 totals run higher alongside the
+longer character count.
 
 ## Per-token latency
 
+Median wall time at each token index for the N = 2000 bpe-like cells. Chrome
+exposes about a 0.1 ms timer, so its panel shows a readable rise. Safari and
+Firefox expose a 1 ms timer, so per-token p50 sits on the timer step (0 or
+1 ms) and is not a trustworthy sub-millisecond latency.
+
 <PerTokenLatency />
 
-## Frame budget
+## Cumulative cost and frame budget
+
+Median cumulative stream cost at N = 2000 on the primary bpe-like campaign,
+plus per-token headroom (p99 and max) against the {halfBudgetLabel} ms and
+{frameBudgetLabel} ms reference lines. Exceedances count tokens strictly
+greater than the configured budget. Paint, composite, network, and scrolling
+are outside the timed call.
 
 <FrameBudget />
+
+## DOM versus Pretext by browser
+
+Canvas stays cheapest. On the primary campaign at N = 1000 and N = 2000, DOM
+cumulative cost is below Pretext in Chrome and Safari, and Pretext is below
+DOM in Firefox.
+
+In Chrome, Pretext cumulative cost is below DOM at N = 250
+({p.Chrome.pretext[250].label} vs {p.Chrome.dom[250].label} ms). At N = 1000
+and N = 2000, DOM is lower ({p.Chrome.dom[2000].label} vs
+{p.Chrome.pretext[2000].label} ms at N = 2000). Safari keeps DOM below Pretext
+at every measured N ({p.Safari.dom[2000].label} vs
+{p.Safari.pretext[2000].label} ms at N = 2000).
+
+Firefox flips the other way. DOM is lower at N = 250
+({p.Firefox.dom[250].label} vs {p.Firefox.pretext[250].label} ms). At N = 1000
+and N = 2000, Pretext is lower ({p.Firefox.pretext[2000].label} vs
+{p.Firefox.dom[2000].label} ms at N = 2000). Firefox DOM also carries the only
+token above {halfBudgetLabel} ms in the publishable set, and that sample sits
+in the fixed-4 control.
+
+Pretext 1.0.0 re-prepares the accumulated text on every token.
+
+## How cost scales with N
+
+Log-log slopes of median `cumulativeMs` from N = 250 to N = 2000 on the
+primary bpe-like campaign:
+
+| Strategy | Slope range (three browsers) | Chrome | Safari | Firefox |
+| -- | -- | -- | -- | -- |
+| Pretext | {slopes.pretext.min}-{slopes.pretext.max} | {slopes.pretext.byBrowser.Chrome} | {slopes.pretext.byBrowser.Safari} | {slopes.pretext.byBrowser.Firefox} |
+| DOM | {slopes.dom.min}-{slopes.dom.max} | {slopes.dom.byBrowser.Chrome} | {slopes.dom.byBrowser.Safari} | {slopes.dom.byBrowser.Firefox} |
+| Canvas | {slopes.canvas.min}-{slopes.canvas.max} | {slopes.canvas.byBrowser.Chrome} | {slopes.canvas.byBrowser.Safari} | {slopes.canvas.byBrowser.Firefox} |
+
+Pretext slopes sit above 1 in every browser. DOM spans below 1 in Safari
+({slopes.dom.byBrowser.Safari}) through above 1 in Chrome and Firefox. Canvas
+stays below 1. N = 250 and N = 1000 share a text prefix; N = 2000 is
+regenerated with a larger vocabulary, so the 250-to-2000 slopes compare
+different texts. Within one (mode, N) cell the three strategies still measure
+the same fixture. Three measured sizes are too few to claim a closed-form
+growth law. The slopes describe this grid only.

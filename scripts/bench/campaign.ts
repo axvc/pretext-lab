@@ -159,62 +159,59 @@ export function campaignManifestConfig(input: CampaignManifestInput): Record<str
     headless: input.headless,
   };
 
-  if (input.mode === "stream") {
-    return streamCampaignConfig({
-      tokenCounts: input.tokenCounts,
-      strategies: input.streamStrategies,
-      chunkMode: input.chunkMode,
-      fixedChunkSize: input.fixedChunkSize,
-      warmup: input.warmup,
-      maxDurationMs: input.streamMaxDurationMs ?? null,
-      cooldownMs: input.cooldownMs,
-      betweenRunsMs: input.betweenRunsMs,
-      headless: input.headless,
-      browsers: input.browsers,
-      repeats: input.repeats,
-    });
+  switch (input.mode) {
+    case "stream":
+      return streamCampaignConfig({
+        tokenCounts: input.tokenCounts,
+        strategies: input.streamStrategies,
+        chunkMode: input.chunkMode,
+        fixedChunkSize: input.fixedChunkSize,
+        warmup: input.warmup,
+        maxDurationMs: input.streamMaxDurationMs ?? null,
+        cooldownMs: input.cooldownMs,
+        betweenRunsMs: input.betweenRunsMs,
+        headless: input.headless,
+        browsers: input.browsers,
+        repeats: input.repeats,
+      });
+    case "bulk-sweep":
+      return bulkSweepCampaignConfig({
+        paragraphCounts: input.paragraphCounts,
+        strategies: input.bulkSweepStrategies,
+        cacheState: input.cacheState,
+        trials: input.bulkSweepTrials,
+        warmup: input.warmup,
+        cooldownMs: input.cooldownMs,
+        betweenRunsMs: input.betweenRunsMs,
+        headless: input.headless,
+        browsers: input.browsers,
+        repeats: input.repeats,
+        seed: input.seed,
+      });
+    case "bulk":
+      return {
+        mode: "bulk",
+        experiment: "02-bulk-harness",
+        ...shared,
+        paragraphCounts: input.paragraphCounts,
+        scenarios: input.scenarios,
+        strategies: input.bulkStrategies,
+        identical: input.identical,
+        cacheState: input.cacheState,
+        iterations: input.bulkIterations ?? null,
+        maxDurationMs: input.bulkMaxDurationMs ?? null,
+      };
+    case "single":
+      return {
+        mode: "single",
+        experiment: input.experiment,
+        ...shared,
+        lengths: input.lengths,
+        iterations: input.iterations,
+        maxDurationMs: input.maxDurationMs,
+        batchSize: input.batchSize ?? null,
+      };
   }
-
-  if (input.mode === "bulk-sweep") {
-    return bulkSweepCampaignConfig({
-      paragraphCounts: input.paragraphCounts,
-      strategies: input.bulkSweepStrategies,
-      cacheState: input.cacheState,
-      trials: input.bulkSweepTrials,
-      warmup: input.warmup,
-      cooldownMs: input.cooldownMs,
-      betweenRunsMs: input.betweenRunsMs,
-      headless: input.headless,
-      browsers: input.browsers,
-      repeats: input.repeats,
-      seed: input.seed,
-    });
-  }
-
-  if (input.mode === "bulk") {
-    return {
-      mode: "bulk",
-      experiment: "02-bulk-harness",
-      ...shared,
-      paragraphCounts: input.paragraphCounts,
-      scenarios: input.scenarios,
-      strategies: input.bulkStrategies,
-      identical: input.identical,
-      cacheState: input.cacheState,
-      iterations: input.bulkIterations ?? null,
-      maxDurationMs: input.bulkMaxDurationMs ?? null,
-    };
-  }
-
-  return {
-    mode: "single",
-    experiment: input.experiment,
-    ...shared,
-    lengths: input.lengths,
-    iterations: input.iterations,
-    maxDurationMs: input.maxDurationMs,
-    batchSize: input.batchSize ?? null,
-  };
 }
 
 /** Every (browser, repeat) pair, shuffled with mulberry32(seed) via Fisher–Yates. */

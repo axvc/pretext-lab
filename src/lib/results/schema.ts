@@ -111,26 +111,18 @@ function isNonNegInt(value: unknown): value is number {
   return typeof value === "number" && Number.isInteger(value) && value >= 0;
 }
 
+type BulkSweepPage = {
+  config: Record<string, unknown>;
+  cells: Array<Record<string, unknown> & { key: string; nSamples: number }>;
+};
+
 /**
- * Extra checks for bulk-sweep page records (AXV-813).
- *
- * PageCellSchema stays loose so older Exp 01 / Exp 02 files still parse. When
- * `config.mode` is `bulk-sweep`, this function requires the sweep axes:
- * - config.kMax: last re-layout index (K) after one prepare
- * - config.checkpoints: measured K values; must include 0 (prepare only)
- * - config.trials: outer timed repetitions used for median and spread
- * - each cell.widths: pane widths applied at K=1..kMax, so length equals kMax
- * - each cell.prepareSamples: one timed prepare() wall per trial
- * - each cell.checkpoints: one sample list per measured K, with matching nSamples
+ * Config axes for a bulk-sweep record.
+ * kMax is the last re-layout index after one prepare. Checkpoints are the
+ * measured K values and must include 0 so prepare-only cost is stored.
+ * trials is the outer repetition count used for median and spread.
  */
-function refineBulkSweepPage(
-  page: {
-    config: Record<string, unknown>;
-    cells: Array<Record<string, unknown> & { key: string; nSamples: number }>;
-  },
-  ctx: SchemaIssueCtx,
-): void {
-  const cfg = page.config;
+function validateSweepConfig(cfg: Record<string, unknown>, ctx: SchemaIssueCtx): void {
   if (!isPositiveInt(cfg.kMax)) {
     ctx.addIssue({
       code: "custom",
@@ -154,6 +146,84 @@ function refineBulkSweepPage(
       message: "bulk-sweep config requires positive integer trials",
     });
   }
+}
+
+/**
+ * Per-cell width sequence and prepare samples.
+ * widths holds the pane width applied at each layout K=1..kMax, so its length
+ * must match kMax. prepareSamples is the list of timed prepare() walls.
+ */
+function validateSweepCellWidthsAndPrepare(
+  cell: Record<string, unknown>,
+  label: string,
+  kMax: unknown,
+  ctx: SchemaIssueCtx,
+): void {
+  if (!Array.isArray(cell.widths)) {
+    ctx.addIssue({
+      code: "custom",
+      message: `${label} requires widths`,
+    });
+  } else if (isPositiveInt(kMax) && cell.widths.length !== kMax) {
+    ctx.addIssue({
+      code: "custom",
+      message: `${label}: widths.length must equal kMax`,
+    });
+  }
+  if (!Array.isArray(cell.prepareSamples)) {
+    ctx.addIssue({
+      code: "custom",
+      message: `${label} requires prepareSamples`,
+    });
+  }
+}
+
+/**
+ * Per-checkpoint sample lists. Each entry must name a non-negative integer K
+ * and keep nSamples equal to samples.length so stored medians match the raw
+ * outer-trial walls. Stops at the first bad checkpoint in a cell.
+ */
+function validateSweepCheckpointSamples(
+  checkpoints: unknown[],
+  label: string,
+  ctx: SchemaIssueCtx,
+): void {
+  for (const raw of checkpoints) {
+    const cp = raw as {
+      k?: unknown;
+      samples?: unknown;
+      nSamples?: unknown;
+    };
+    if (!isNonNegInt(cp.k)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: checkpoint k must be a non-negative integer`,
+      });
+      break;
+    }
+    if (!Array.isArray(cp.samples) || typeof cp.nSamples !== "number") {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: checkpoint K=${cp.k} requires samples and nSamples`,
+      });
+      break;
+    }
+    if (cp.samples.length !== cp.nSamples) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: checkpoint K=${cp.k} nSamples must equal samples.length`,
+      });
+      break;
+    }
+  }
+}
+
+/**
+ * Extra checks for bulk-sweep page records (AXV-813).
+ * PageCellSchema stays loose so older Exp 01 / Exp 02 files still parse.
+ */
+function refineBulkSweepPage(page: BulkSweepPage, ctx: SchemaIssueCtx): void {
+  validateSweepConfig(page.config, ctx);
 
   for (const cell of page.cells) {
     const label = `bulk-sweep cell ${cell.key}`;
@@ -164,52 +234,8 @@ function refineBulkSweepPage(
       });
       continue;
     }
-    if (!Array.isArray(cell.widths)) {
-      ctx.addIssue({
-        code: "custom",
-        message: `${label} requires widths`,
-      });
-    } else if (isPositiveInt(cfg.kMax) && cell.widths.length !== cfg.kMax) {
-      ctx.addIssue({
-        code: "custom",
-        message: `${label}: widths.length must equal kMax`,
-      });
-    }
-    if (!Array.isArray(cell.prepareSamples)) {
-      ctx.addIssue({
-        code: "custom",
-        message: `${label} requires prepareSamples`,
-      });
-    }
-
-    for (const raw of cell.checkpoints) {
-      const cp = raw as {
-        k?: unknown;
-        samples?: unknown;
-        nSamples?: unknown;
-      };
-      if (!isNonNegInt(cp.k)) {
-        ctx.addIssue({
-          code: "custom",
-          message: `${label}: checkpoint k must be a non-negative integer`,
-        });
-        break;
-      }
-      if (!Array.isArray(cp.samples) || typeof cp.nSamples !== "number") {
-        ctx.addIssue({
-          code: "custom",
-          message: `${label}: checkpoint K=${cp.k} requires samples and nSamples`,
-        });
-        break;
-      }
-      if (cp.samples.length !== cp.nSamples) {
-        ctx.addIssue({
-          code: "custom",
-          message: `${label}: checkpoint K=${cp.k} nSamples must equal samples.length`,
-        });
-        break;
-      }
-    }
+    validateSweepCellWidthsAndPrepare(cell, label, page.config.kMax, ctx);
+    validateSweepCheckpointSamples(cell.checkpoints, label, ctx);
   }
 }
 
@@ -403,13 +429,7 @@ export const PageRunRecordSchema = z
 
     // Exp 02 bulk-sweep (AXV-813): cumulative prepare+layout checkpoints.
     if (mode === "bulk-sweep") {
-      refineBulkSweepPage(
-        page as {
-          config: Record<string, unknown>;
-          cells: Array<Record<string, unknown> & { key: string; nSamples: number }>;
-        },
-        ctx,
-      );
+      refineBulkSweepPage(page as BulkSweepPage, ctx);
     }
   });
 

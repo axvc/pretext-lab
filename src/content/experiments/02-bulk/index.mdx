@@ -6,12 +6,13 @@ status: published
 apis: ["layout", "prepare"]
 publishedDate: "December 2026"
 quote: "Pretext first-render total is below batched DOM from N = 10 in Chrome, between N = 100 and N = 1000 in Firefox, and between N = 1000 and N = 5000 in Safari. Canvas is lower than Pretext at N = 10000 in all three browsers."
-detail: "N = 10..10000 · 3 browsers · warm matrix + cold/warm at N = 1000"
+detail: "N = 10..10000 · 3 browsers · warm matrix + cold/warm at N = 1000 · re-layout K sweep"
 ---
 
 import AmortizationCurve from "./figures/AmortizationCurve.astro";
 import CrossoverPoint from "./figures/CrossoverPoint.astro";
 import FirstRenderVsRelayout from "./figures/FirstRenderVsRelayout.astro";
+import BreakEvenSweep from "./figures/BreakEvenSweep.astro";
 
 ## Hypothesis
 
@@ -206,12 +207,68 @@ Experiment 01's published addendum records a Chrome first-call spike of about
 priming in `prepare()` are a plausible shared cause. That link stays unproven
 here.
 
+## Addendum: re-layout count break-even sweep
+
+The matrix and cold/warm study above time one width change after prepare. A
+reader question on the write-up asked how the Pretext versus Canvas break-even
+behaves across many re-layouts, the pattern a virtualized list hits when the
+pane width keeps changing. The original Exp 02 answer was a two-point linear
+projection from prepare p50 and one re-layout p50. That projection is useful,
+and it can miss real checkpoint shape, so this addendum measures cumulative
+cost directly.
+
+On 2026-12-24 the machine owner ran a bulk-sweep campaign at commit `64d12dd`
+(seed `20261213`, `trials=25`, `kind=benchmark`) covering Chrome 159.0.8154.113,
+Firefox 161.0.1, and Safari 27.0.1, cold and warm, at N = 1000 and N = 5000.
+Each cell does one prepare, then layouts at widths in 360-640 px, and records
+cumulative prepare-plus-layout p50 at K = 0, 1, 2, 3, 5, 8, 13, 20, 35, 60.
+Break-even K is the interpolated crossing from those checkpoints
+(`findSweepBreakEven`). Raw runs live under `results/runs/02-bulk-sweep/`.
+
+### Warm-cache takeaway
+
+In warm cache, measured break-even across all three browsers and both sizes
+lands in a tight band of K = 6.7 to 8.7 re-layouts (Chrome 6.73 / 7.04, Firefox
+7.10 / 7.00, Safari 7.25 / 8.67 for N = 1000 / N = 5000).
+
+Chrome warm N = 5000 measured K = 7.04. Canvas prepare p50 was 28.40 ms and
+Pretext prepare p50 was 76.20 ms. The per-relayout slope between K = 0 and
+K = 1 was about 8.1 ms for Canvas and about 1.2 ms for Pretext, so the prepare
+gap closes at roughly (76.20 - 28.40) / (8.1 - 1.2) ≈ 7.0 layouts. That sits
+far from Experiment 02's earlier linear projection of about 0.85 for this
+cell. The matrix leave-alone warm numbers at N = 5000 had Pretext prepare
+already below Canvas (80 vs 87.5 ms), so a two-point projection from that
+campaign alone does not describe the explicit-warm sweep.
+
+### Safari cold N = 1000
+
+Safari cold N = 1000 reports K = 0 (`pretext-ahead-at-zero`) because Canvas
+prepare was bimodal across the 25 trials: the first 16 samples sat near
+44-47 ms, then the rest dropped to about 5-7 ms (mean 31.36 ms, stdDev
+19.03 ms). Pretext prepare p50 was 29.00 ms, so the K = 0 medians already
+favor Pretext. The same Safari cold run then measured N = 5000 after Canvas
+had already warmed (Canvas prepare stdDev 1.16 ms) and crossed at K = 14.40.
+That K = 0 result comes from the cold-start step in Canvas prepare on the
+first 16 trials.
+
+### Idle-gate retry for warm Chrome
+
+The initial warm campaign's Chrome slot failed the host idle gate
+(`loadavg1 5.35 >= 4`). That evidence is preserved under
+`results/idle-gate-failed/` and was not rewritten. Warm Chrome was completed
+in a dedicated targeted campaign (`exp02-bulk-sweep-warm-chrome-20261213`) at
+the same commit (`64d12dd`) and seed (`20261213`).
+
+<BreakEvenSweep />
+
 ## What this does not show
 
 These numbers come from one machine, one OS build, and one matrix day
 (2026-12-10), on a production build with DevTools closed and headed stock
 browsers: Chrome 158.0.8127.108, Firefox 161.0.1, Safari 27.0.1, Pretext 1.0.0.
 Safari warm end canaries use a fresh WebDriver session (`endCanary=fresh-session`).
+The re-layout K sweep addendum is a separate day (2026-12-24) on Chrome
+159.0.8154.113 at commit `64d12dd`.
 
 Truncated and non-converged cells publish p50 only:
 
@@ -237,4 +294,7 @@ If a later experiment contradicts this one, I'll write that up.
 
 Raw records live under `results/runs/02-bulk-harness/` for campaigns
 `exp02-matrix-20261210`, `exp02-cache-cold-20261213`, `exp02-cache-warm-20261213`,
-and `exp02-cache-warm-safari-20261214`.
+and `exp02-cache-warm-safari-20261214`, and under `results/runs/02-bulk-sweep/`
+for the re-layout K sweep campaigns
+`exp02-bulk-sweep-cold-20261213`, `exp02-bulk-sweep-warm-20261213`, and
+`exp02-bulk-sweep-warm-chrome-20261213`.

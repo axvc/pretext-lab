@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   argvFlags,
+  assertBulkSweepRejectsMaxDurationMs,
   benchPageUrl,
   buildBulkCanaryOpts,
   buildBulkMainOpts,
@@ -399,6 +400,13 @@ describe("parsers", () => {
     expect(flagPresent(["--max-duration-ms=5000"], "max-duration-ms")).toBe(true);
     expect(flagPresent(["--cache", "cold"], "cache")).toBe(true);
     expect(flagPresent(["--n", "1000"], "n")).toBe(true);
+  });
+
+  it("rejects --max-duration-ms for bulk-sweep", () => {
+    expect(() => assertBulkSweepRejectsMaxDurationMs(false)).not.toThrow();
+    expect(() => assertBulkSweepRejectsMaxDurationMs(true)).toThrow(
+      /bulk-sweep does not support --max-duration-ms/,
+    );
   });
 });
 

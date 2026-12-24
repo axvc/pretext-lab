@@ -51,8 +51,29 @@ export const BULK_SWEEP_CHECKPOINTS: readonly number[] = [
   0, 1, 2, 3, 5, 8, 13, 20, 35, 60,
 ] as const;
 
+/**
+ * Soft per-cell wall used for planning and honest page-record config.
+ * Bulk-sweep runs fixed trials × K_max (no timed-loop maxDurationMs).
+ */
+export const BULK_SWEEP_CELL_WALL_CAP_MS = 10 * 60_000;
+
 export const BULK_SWEEP_WIDTH_MIN_PX = 360;
 export const BULK_SWEEP_WIDTH_MAX_PX = 640;
+
+/**
+ * Checkpoint list for a given K_max: prepare-only (0), default interior
+ * checkpoints strictly below K_max, then K_max itself. Sorted and deduplicated.
+ */
+export function bulkSweepCheckpointsForKMax(kMax: number): number[] {
+  if (!Number.isInteger(kMax) || kMax < 1) {
+    throw new Error(`bulkSweepCheckpointsForKMax: kMax must be a positive integer, got ${kMax}`);
+  }
+  const set = new Set<number>([0, kMax]);
+  for (const k of BULK_SWEEP_CHECKPOINTS) {
+    if (k > 0 && k < kMax) set.add(k);
+  }
+  return [...set].sort((a, b) => a - b);
+}
 
 /** Default corpus seed for the Mac mini sweep matrix (AXV-813). */
 export const BULK_SWEEP_DEFAULT_SEED = 20261213;
@@ -263,7 +284,7 @@ function defaultConfig(partial: BulkSweepSessionConfig): Required<
     }
   }
   const kMax = partial.kMax ?? BULK_SWEEP_K_MAX;
-  const checkpoints = partial.checkpoints ?? BULK_SWEEP_CHECKPOINTS;
+  const checkpoints = partial.checkpoints ?? bulkSweepCheckpointsForKMax(kMax);
   if (!checkpoints.includes(0)) {
     throw new Error("bulk sweep: checkpoints must include K=0 (prepare only)");
   }
@@ -355,63 +376,81 @@ async function runOneSweepCell(
   let warmCanvasWordWidths: Map<string, number> | undefined;
   let truncated = false;
 
-  try {
-    for (let trial = 0; trial < config.trials; trial++) {
-      applyBulkCacheState(strategyName as BulkStrategyName, cacheState, {
-        clearCache: clear,
-      });
-      warmCanvasWordWidths = await preWarmBulkStrategy({
-        strategyName: strategyName as BulkStrategyName,
-        cacheState,
-        texts,
-        font: config.font,
-        scenario: "re-layout",
-        widthPx: widths[0] ?? 600,
-        strategy,
-        warmCanvasWordWidths,
-      });
+  const runOnePass = async (): Promise<{ prepareMs: number; layoutMs: number[] }> => {
+    applyBulkCacheState(strategyName as BulkStrategyName, cacheState, {
+      clearCache: clear,
+    });
+    warmCanvasWordWidths = await preWarmBulkStrategy({
+      strategyName: strategyName as BulkStrategyName,
+      cacheState,
+      texts,
+      font: config.font,
+      scenario: "re-layout",
+      widthPx: widths[0] ?? 600,
+      strategy,
+      warmCanvasWordWidths,
+    });
 
-      // Cold canvas must not reuse a Map across trials.
-      if (cacheState === "cold") {
-        warmCanvasWordWidths = undefined;
+    // Cold canvas must not reuse a Map across trials.
+    if (cacheState === "cold") {
+      warmCanvasWordWidths = undefined;
+    }
+
+    const prepareOpts = bulkPrepareOpts({
+      strategyName: strategyName as BulkStrategyName,
+      cacheState,
+      font: config.font,
+      scenario: "re-layout",
+      warmCanvasWordWidths,
+    });
+
+    const prepared = await strategy.prepareForTexts(texts, prepareOpts);
+    try {
+      const prepareMs = prepared.prepareMs;
+      const layoutMs: number[] = [];
+      for (let i = 0; i < config.kMax; i++) {
+        const widthPx = widths[i]!;
+        const t0 = now();
+        const heights = prepared.measureAll(widthPx);
+        const elapsed = now() - t0;
+        // Fold heights so the engine cannot DCE the layout work.
+        let sink = 0;
+        for (const h of heights) sink += h;
+        void sink;
+        layoutMs.push(elapsed);
       }
+      return { prepareMs, layoutMs };
+    } finally {
+      prepared.teardown?.();
+    }
+  };
 
-      const prepareOpts = bulkPrepareOpts({
-        strategyName: strategyName as BulkStrategyName,
-        cacheState,
-        font: config.font,
-        scenario: "re-layout",
-        warmCanvasWordWidths,
+  const summarizeCheckpoints = (): BulkSweepCheckpointResult[] =>
+    config.checkpoints.map((k) => {
+      const samples = checkpointSamples.get(k) ?? [];
+      return {
+        k,
+        samples,
+        nSamples: samples.length,
+        summary: samples.length > 0 ? policySummary(summarize(samples), truncated) : null,
+      };
+    });
+
+  try {
+    // Discarded warmup passes: same prepare + K_max flow and cache-reset as measured trials.
+    for (let w = 0; w < config.warmup; w++) {
+      await runOnePass();
+    }
+    for (let trial = 0; trial < config.trials; trial++) {
+      const { prepareMs, layoutMs } = await runOnePass();
+      prepareSamples.push(prepareMs);
+      const points = accumulateSweepCheckpoints({
+        prepareMs,
+        layoutMs,
+        checkpoints: config.checkpoints,
       });
-
-      const prepared = await strategy.prepareForTexts(texts, prepareOpts);
-      try {
-        const prepareMs = prepared.prepareMs;
-        prepareSamples.push(prepareMs);
-
-        const layoutMs: number[] = [];
-        for (let i = 0; i < config.kMax; i++) {
-          const widthPx = widths[i]!;
-          const t0 = now();
-          const heights = prepared.measureAll(widthPx);
-          const elapsed = now() - t0;
-          // Fold heights so the engine cannot DCE the layout work.
-          let sink = 0;
-          for (const h of heights) sink += h;
-          void sink;
-          layoutMs.push(elapsed);
-        }
-
-        const points = accumulateSweepCheckpoints({
-          prepareMs,
-          layoutMs,
-          checkpoints: config.checkpoints,
-        });
-        for (const point of points) {
-          checkpointSamples.get(point.k)!.push(point.cumulativeMs);
-        }
-      } finally {
-        prepared.teardown?.();
+      for (const point of points) {
+        checkpointSamples.get(point.k)!.push(point.cumulativeMs);
       }
     }
   } catch (error) {
@@ -422,23 +461,14 @@ async function runOneSweepCell(
       cacheState,
       widths,
       prepareSamples,
-      prepareSummary: prepareSamples.length > 0 ? summarize(prepareSamples) : null,
-      checkpoints: emptyCheckpointResults(config.checkpoints),
+      prepareSummary:
+        prepareSamples.length > 0 ? policySummary(summarize(prepareSamples), truncated) : null,
+      checkpoints: summarizeCheckpoints(),
       trials: config.trials,
       truncated,
       error: { name: error instanceof Error ? error.name : "Error", message: errorMessage(error) },
     };
   }
-
-  const checkpoints: BulkSweepCheckpointResult[] = config.checkpoints.map((k) => {
-    const samples = checkpointSamples.get(k) ?? [];
-    return {
-      k,
-      samples,
-      nSamples: samples.length,
-      summary: samples.length > 0 ? policySummary(summarize(samples), truncated) : null,
-    };
-  });
 
   return {
     key,
@@ -449,7 +479,7 @@ async function runOneSweepCell(
     prepareSamples,
     prepareSummary:
       prepareSamples.length > 0 ? policySummary(summarize(prepareSamples), truncated) : null,
-    checkpoints,
+    checkpoints: summarizeCheckpoints(),
     trials: config.trials,
     truncated,
     error: null,
@@ -589,7 +619,7 @@ export function buildBulkSweepPageRunRecord(input: {
       warmup: cfg.warmup,
       iterations: cfg.trials,
       batchSize: 1,
-      maxDurationMs: 60_000,
+      maxDurationMs: BULK_SWEEP_CELL_WALL_CAP_MS,
       cooldownMs: cfg.cooldownMs,
       lengths: [],
       paragraphCounts: [...cfg.paragraphCounts],

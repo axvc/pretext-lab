@@ -120,10 +120,30 @@ describe("campaignManifestConfig", () => {
       mode: "bulk-sweep",
       experiment: "02-bulk-sweep",
       paragraphCounts: [1000, 5000],
+      identical: false,
       cacheState: "cold",
       trials: 25,
       seed: 20261213,
       workCells: 4,
+    });
+  });
+
+  it("includes identical in the bulk-sweep campaign manifest", () => {
+    expect(
+      campaignManifestConfig({
+        ...shared,
+        mode: "bulk-sweep",
+        identical: true,
+        browsers: [...shared.browsers],
+        scenarios: [...shared.scenarios],
+        bulkStrategies: [...shared.bulkStrategies],
+        tokenCounts: [...shared.tokenCounts],
+        streamStrategies: [...shared.streamStrategies],
+        bulkSweepStrategies: [...shared.bulkSweepStrategies],
+      }),
+    ).toMatchObject({
+      mode: "bulk-sweep",
+      identical: true,
     });
   });
 });

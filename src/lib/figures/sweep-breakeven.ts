@@ -28,7 +28,10 @@ export type SweepBreakEven =
   | {
       kind: "no-crossing";
       reason: "pretext-higher-through-kmax" | "gap" | "empty";
+      /** Max comparable checkpoint K (not the full series tail when missing). */
       kMax: number | null;
+      /** Comparable K values used for labels / notes. */
+      sharedKs: number[];
     };
 
 function byK(
@@ -41,11 +44,17 @@ function byK(
   return map;
 }
 
+function formatSharedKSpan(sharedKs: readonly number[]): string {
+  if (sharedKs.length === 0) return "K=(none)";
+  if (sharedKs.length === 1) return `K=${sharedKs[0]}`;
+  return `K=${sharedKs[0]}..${sharedKs[sharedKs.length - 1]}`;
+}
+
 /**
  * Find where Pretext cumulative cost crosses below (or above) Canvas over
  * shared K checkpoints. Equality at K=0 without a later sign change counts as
- * pretext-ahead-at-zero. No crossing within the measured K grid returns
- * no-crossing.
+ * pretext-ahead-at-zero. Exact zero delta at K>0 is a crossing at that K.
+ * Interpolation never joins non-adjacent checkpoints across a null gap.
  */
 export function findSweepBreakEven(
   pretext: readonly SweepCheckpointMedian[],
@@ -58,10 +67,8 @@ export function findSweepBreakEven(
   );
 
   if (ks.length === 0) {
-    return { kind: "no-crossing", reason: "empty", kMax: null };
+    return { kind: "no-crossing", reason: "empty", kMax: null, sharedKs: [] };
   }
-
-  const kMax = ks[ks.length - 1] ?? null;
 
   type Signed = { k: number; d: number };
   const signed: Signed[] = [];
@@ -84,11 +91,15 @@ export function findSweepBreakEven(
     signed.push({ k, d: p - c });
   }
 
+  const sharedKs = signed.map((s) => s.k);
+  const sharedKMax = sharedKs.length > 0 ? (sharedKs[sharedKs.length - 1] ?? null) : null;
+
   if (signed.length === 0) {
     return {
       kind: "no-crossing",
       reason: sawGap ? "gap" : "empty",
-      kMax,
+      kMax: null,
+      sharedKs: [],
     };
   }
 
@@ -97,19 +108,33 @@ export function findSweepBreakEven(
     return { kind: "pretext-ahead-at-zero", k: 0 };
   }
 
-  for (let i = 0; i < signed.length - 1; i++) {
-    const left = signed[i]!;
-    const right = signed[i + 1]!;
-    // Strict sign change only (touching equality without flipping is not a cross).
-    if (left.d === 0 || right.d === 0 || left.d * right.d > 0) {
-      continue;
+  // Exact zero delta at K>0 is a crossing at that checkpoint (not a gap).
+  for (const point of signed) {
+    if (point.k > 0 && point.d === 0) {
+      return {
+        kind: "crossing",
+        k: point.k,
+        direction: "pretext-below",
+      };
     }
-    const t = left.d / (left.d - right.d);
-    const kCross = left.k + t * (right.k - left.k);
+  }
+
+  const signedByK = new Map(signed.map((s) => [s.k, s.d]));
+  // Only interpolate between consecutive K values in the original series
+  // (never join across a null / missing gap).
+  for (let i = 0; i < ks.length - 1; i++) {
+    const leftK = ks[i]!;
+    const rightK = ks[i + 1]!;
+    const leftD = signedByK.get(leftK);
+    const rightD = signedByK.get(rightK);
+    if (leftD === undefined || rightD === undefined) continue;
+    if (leftD === 0 || rightD === 0 || leftD * rightD > 0) continue;
+    const t = leftD / (leftD - rightD);
+    const kCross = leftK + t * (rightK - leftK);
     return {
       kind: "crossing",
       k: kCross,
-      direction: left.d > 0 ? "pretext-below" : "pretext-above",
+      direction: leftD > 0 ? "pretext-below" : "pretext-above",
     };
   }
 
@@ -118,11 +143,12 @@ export function findSweepBreakEven(
     return {
       kind: "no-crossing",
       reason: allHigher ? "pretext-higher-through-kmax" : "gap",
-      kMax,
+      kMax: sharedKMax,
+      sharedKs,
     };
   }
 
-  return { kind: "no-crossing", reason: "gap", kMax };
+  return { kind: "no-crossing", reason: "gap", kMax: sharedKMax, sharedKs };
 }
 
 /** Round interpolated K for captions (one decimal under 10, else integer). */
@@ -154,7 +180,7 @@ export function notesForSweepBreakEven(
     ];
   }
   if (result.reason === "pretext-higher-through-kmax") {
-    const span = result.kMax === null ? "K=(none)" : `K=0..${result.kMax}`;
+    const span = formatSharedKSpan(result.sharedKs);
     return [
       `${browser}: Pretext stays above Canvas through every shared checkpoint (${span}).`,
     ];

@@ -210,6 +210,25 @@ describe("parseBulkSweepAutoParams", () => {
       seed: 20261213,
     });
   });
+
+  it("derives checkpoints from kMax when checkpoints are omitted", () => {
+    expect(bulkSweepRunOptsToConfig({ kMax: 3 })).toMatchObject({
+      kMax: 3,
+      checkpoints: [0, 1, 2, 3],
+    });
+    expect(bulkSweepRunOptsToConfig({ kMax: 5 })).toMatchObject({
+      kMax: 5,
+      checkpoints: [0, 1, 2, 3, 5],
+    });
+    expect(bulkSweepRunOptsToConfig({ kMax: 10 })).toMatchObject({
+      kMax: 10,
+      checkpoints: [0, 1, 2, 3, 5, 8, 10],
+    });
+    expect(bulkSweepRunOptsToConfig({ kMax: 60 })).toMatchObject({
+      kMax: 60,
+      checkpoints: [0, 1, 2, 3, 5, 8, 13, 20, 35, 60],
+    });
+  });
 });
 
 describe("parseBulkAutoParams", () => {

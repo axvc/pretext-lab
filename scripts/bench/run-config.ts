@@ -6,6 +6,7 @@ import { BULK_CELL_WALL_CAP_MS } from "../../src/lib/bench/bulk-sampling";
 import {
   BULK_SWEEP_BENCHMARK_PARAGRAPH_COUNTS,
   BULK_SWEEP_BENCHMARK_TRIALS,
+  BULK_SWEEP_CELL_WALL_CAP_MS,
   BULK_SWEEP_DEFAULT_SEED,
   BULK_SWEEP_K_MAX,
   BULK_SWEEP_SMOKE_PARAGRAPH_COUNTS,
@@ -645,11 +646,19 @@ export function bulkSampleCostsForRun(
  * one pass against STREAM_CELL_WALL_CAP_MS is enough. Canary bookends add
  * overhead covered by the fixed 120 s slack.
  */
+export { BULK_SWEEP_CELL_WALL_CAP_MS };
+
 /**
- * Soft per-cell wall for bulk-sweep deadline planning.
- * One cell = trials × (prepare + K_max layouts); large N can run for minutes.
+ * Bulk-sweep ignores timed-loop budgets: each cell is fixed trials × K_max.
+ * Reject an explicit --max-duration-ms so callers do not think it is enforced.
  */
-export const BULK_SWEEP_CELL_WALL_CAP_MS = 10 * 60_000;
+export function assertBulkSweepRejectsMaxDurationMs(maxDurationPresent: boolean): void {
+  if (maxDurationPresent) {
+    throw new Error(
+      "bulk-sweep does not support --max-duration-ms; each cell runs a fixed trials × K_max layout budget",
+    );
+  }
+}
 
 export function slotDeadlineMs(input: {
   mode: BenchMode;

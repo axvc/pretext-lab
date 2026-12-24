@@ -87,6 +87,7 @@ import {
   buildBulkSweepMainOpts,
   buildSingleMainOpts,
   buildStreamMainOpts,
+  assertBulkSweepRejectsMaxDurationMs,
   bulkPlanKeys,
   bulkSampleCostsForRun,
   bulkSweepPlanKeys,
@@ -637,6 +638,7 @@ async function main(): Promise<void> {
 
 Duration budget:
   --max-duration-ms <n>     Per-cell timed-loop budget (Exp 01 default 60000;
+                            rejected for --mode bulk-sweep;
                             bulk omits this so planBulkSampling decides, capped at 30 s;
                             stream omits this so resolveStreamDurationBudget decides,
                             capped at 60 s)
@@ -740,6 +742,9 @@ Stream chunking:
   const bulkIterations = mode === "bulk" && iterationsExplicit ? iterations : undefined;
   const bulkMaxDurationMs = mode === "bulk" && maxDurationExplicit ? maxDurationMs : undefined;
   const streamMaxDurationMs = mode === "stream" && maxDurationExplicit ? maxDurationMs : undefined;
+  if (mode === "bulk-sweep") {
+    assertBulkSweepRejectsMaxDurationMs(maxDurationExplicit);
+  }
 
   let lengths: number[] = [];
   let paragraphCounts: number[] = [];

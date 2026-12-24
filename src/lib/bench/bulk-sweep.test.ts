@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   accumulateSweepCheckpoints,
   bulkSweepCellKey,
+  bulkSweepCheckpointsForKMax,
   bulkSweepWidths,
+  BULK_SWEEP_CELL_WALL_CAP_MS,
   BULK_SWEEP_CHECKPOINTS,
   BULK_SWEEP_K_MAX,
   BULK_SWEEP_WIDTH_MAX_PX,
@@ -12,7 +14,7 @@ import {
   type BulkSweepSessionDeps,
 } from "./bulk-sweep";
 import type { BulkStrategy } from "./strategies/bulk-types";
-import { parseRunRecord } from "../results/schema";
+import { parsePageRunRecord, parseRunRecord } from "../results/schema";
 import { wrapPageRecord } from "../results/store";
 
 describe("bulkSweepWidths", () => {
@@ -92,6 +94,18 @@ describe("bulkSweepCellKey", () => {
   });
 });
 
+describe("bulkSweepCheckpointsForKMax", () => {
+  it("matches the default list at K_max=60", () => {
+    expect(bulkSweepCheckpointsForKMax(60)).toEqual([...BULK_SWEEP_CHECKPOINTS]);
+  });
+
+  it("keeps 0 and K_max with interior defaults below K_max", () => {
+    expect(bulkSweepCheckpointsForKMax(10)).toEqual([0, 1, 2, 3, 5, 8, 10]);
+    expect(bulkSweepCheckpointsForKMax(5)).toEqual([0, 1, 2, 3, 5]);
+    expect(bulkSweepCheckpointsForKMax(3)).toEqual([0, 1, 2, 3]);
+  });
+});
+
 function fakeStrategy(name: "canvas" | "pretext", prepareMs: number, layoutMs: number): BulkStrategy {
   return {
     name,
@@ -103,6 +117,22 @@ function fakeStrategy(name: "canvas" | "pretext", prepareMs: number, layoutMs: n
       teardown: () => {},
     }),
   };
+}
+
+function countingStrategy(name: "canvas" | "pretext"): BulkStrategy & { prepareCount: number } {
+  const strategy = {
+    name,
+    prepareCount: 0,
+    prepareForTexts: async () => {
+      strategy.prepareCount += 1;
+      return {
+        prepareMs: 10,
+        measureAll: () => [1],
+        teardown: () => {},
+      };
+    },
+  };
+  return strategy;
 }
 
 describe("runBulkSweepSession", () => {
@@ -173,6 +203,105 @@ describe("runBulkSweepSession", () => {
     expect(cells[0]!.error).toBeNull();
     expect(cells[0]!.cacheState).toBe("warm");
     expect(cells[0]!.checkpoints).toHaveLength(3);
+  });
+
+  it("runs warmup prepare passes without recording their samples", async () => {
+    const canvas = countingStrategy("canvas");
+    const cells = await runBulkSweepSession(
+      {
+        paragraphCounts: [2],
+        strategies: ["canvas"],
+        cacheState: "cold",
+        warmup: 2,
+        trials: 3,
+        kMax: 3,
+        checkpoints: [0, 1, 3],
+        seed: 1,
+        vocabularySize: 40,
+        cooldownMs: 0,
+      },
+      {},
+      {
+        ...deps,
+        strategies: { canvas, pretext: fakeStrategy("pretext", 40, 0) },
+      },
+    );
+    expect(canvas.prepareCount).toBe(5);
+    expect(cells[0]!.prepareSamples).toHaveLength(3);
+    expect(cells[0]!.checkpoints.every((cp) => cp.nSamples === 3)).toBe(true);
+  });
+
+  it("preserves partial checkpoint samples on mid-cell failure with policySummary", async () => {
+    let prepares = 0;
+    const failing: BulkStrategy = {
+      name: "canvas",
+      prepareForTexts: async () => {
+        prepares += 1;
+        if (prepares > 1) {
+          throw new Error("forced mid-cell failure");
+        }
+        return {
+          prepareMs: 12,
+          measureAll: () => [1],
+          teardown: () => {},
+        };
+      },
+    };
+    const cells = await runBulkSweepSession(
+      {
+        paragraphCounts: [2],
+        strategies: ["canvas"],
+        cacheState: "cold",
+        trials: 3,
+        kMax: 3,
+        checkpoints: [0, 1, 3],
+        seed: 3,
+        vocabularySize: 40,
+        cooldownMs: 0,
+      },
+      {},
+      {
+        ...deps,
+        strategies: { canvas: failing, pretext: fakeStrategy("pretext", 40, 0) },
+      },
+    );
+    const cell = cells[0]!;
+    expect(cell.error).not.toBeNull();
+    expect(cell.prepareSamples).toEqual([12]);
+    expect(cell.prepareSummary).not.toBeNull();
+    expect(cell.prepareSummary).not.toHaveProperty("p95");
+    expect(cell.prepareSummary).not.toHaveProperty("p99");
+    expect(cell.checkpoints[0]!.samples).toEqual([12]);
+    expect(cell.checkpoints[0]!.summary).not.toBeNull();
+    expect(cell.checkpoints[0]!.summary).not.toHaveProperty("p95");
+
+    const record = buildBulkSweepPageRunRecord({
+      experiment: "02-bulk-sweep",
+      startedAt: new Date("2026-12-24T00:00:00.000Z"),
+      finishedAt: new Date("2026-12-24T00:01:00.000Z"),
+      env: {
+        userAgent: "test",
+        browserName: "chrome",
+        timerPrecisionMs: 0.1,
+        crossOriginIsolated: true,
+        devicePixelRatio: 2,
+        hardwareConcurrency: 8,
+      },
+      config: {
+        paragraphCounts: [2],
+        strategies: ["canvas"],
+        cacheState: "cold",
+        trials: 3,
+        kMax: 3,
+        checkpoints: [0, 1, 3],
+        seed: 3,
+        vocabularySize: 40,
+      },
+      cells,
+    });
+    expect(record.config.maxDurationMs).toBe(BULK_SWEEP_CELL_WALL_CAP_MS);
+    const parsed = parsePageRunRecord(record);
+    expect(parsed.ok).toBe(true);
   });
 });
 

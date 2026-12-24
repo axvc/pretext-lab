@@ -13,6 +13,7 @@ import type {
 import {
   BULK_SWEEP_DEFAULT_SEED,
   BULK_SWEEP_STRATEGY_NAMES,
+  bulkSweepCheckpointsForKMax,
 } from "./bulk-sweep";
 import type { PageRunRecord } from "./record";
 import type {
@@ -607,6 +608,8 @@ export function bulkSweepRunOptsToConfig(opts: BulkSweepRunOpts): BulkSweepSessi
     seed: opts.seed ?? BULK_SWEEP_DEFAULT_SEED,
     vocabularySize: opts.vocabularySize,
     identical: opts.identical,
-    kMax: opts.kMax,
+    ...(opts.kMax !== undefined
+      ? { kMax: opts.kMax, checkpoints: bulkSweepCheckpointsForKMax(opts.kMax) }
+      : {}),
   };
 }

@@ -59,6 +59,7 @@ describe("findSweepBreakEven", () => {
       kind: "no-crossing",
       reason: "pretext-higher-through-kmax",
       kMax: 60,
+      sharedKs: [0, 60],
     });
   });
 
@@ -76,6 +77,67 @@ describe("findSweepBreakEven", () => {
     expect(result.kind).toBe("no-crossing");
     if (result.kind !== "no-crossing") return;
     expect(result.reason).toBe("gap");
+  });
+
+  it("does not interpolate across a null gap between non-adjacent K values", () => {
+    // +20 at K=0, missing at K=5, -40 at K=20 must not invent a crossing.
+    const result = findSweepBreakEven(
+      [
+        { k: 0, value: 60 },
+        { k: 5, value: null },
+        { k: 20, value: 80 },
+      ],
+      [
+        { k: 0, value: 40 },
+        { k: 5, value: 70 },
+        { k: 20, value: 120 },
+      ],
+    );
+    expect(result.kind).toBe("no-crossing");
+    if (result.kind !== "no-crossing") return;
+    expect(result.reason).toBe("gap");
+  });
+
+  it("treats an exact zero delta as a crossing at that checkpoint K", () => {
+    // d = +20, 0, -40 → crossing at K=5, not gap.
+    const result = findSweepBreakEven(
+      [
+        { k: 0, value: 60 },
+        { k: 5, value: 80 },
+        { k: 20, value: 120 },
+      ],
+      [
+        { k: 0, value: 40 },
+        { k: 5, value: 80 },
+        { k: 20, value: 160 },
+      ],
+    );
+    expect(result).toEqual({
+      kind: "crossing",
+      k: 5,
+      direction: "pretext-below",
+    });
+  });
+
+  it("derives the reported K range from comparable checkpoints when the tail is missing", () => {
+    const result = findSweepBreakEven(
+      [
+        { k: 0, value: 100 },
+        { k: 60, value: null },
+      ],
+      [
+        { k: 0, value: 20 },
+        { k: 60, value: 100 },
+      ],
+    );
+    expect(result).toEqual({
+      kind: "no-crossing",
+      reason: "pretext-higher-through-kmax",
+      kMax: 0,
+      sharedKs: [0],
+    });
+    expect(notesForSweepBreakEven("chrome", result)[0]).toMatch(/\(K=0\)/);
+    expect(notesForSweepBreakEven("chrome", result)[0]).not.toMatch(/K=0\.\.60/);
   });
 });
 

@@ -96,6 +96,7 @@ export function bulkSweepCampaignConfig(input: {
   browsers: BrowserName[];
   repeats: number;
   seed: number;
+  identical: boolean;
 }): Record<string, unknown> {
   return {
     mode: "bulk-sweep",
@@ -104,6 +105,7 @@ export function bulkSweepCampaignConfig(input: {
     repeats: input.repeats,
     paragraphCounts: input.paragraphCounts,
     strategies: input.strategies,
+    identical: input.identical,
     cacheState: input.cacheState,
     trials: input.trials,
     workCells: input.paragraphCounts.length * input.strategies.length,
@@ -187,6 +189,7 @@ export function campaignManifestConfig(input: CampaignManifestInput): Record<str
         browsers: input.browsers,
         repeats: input.repeats,
         seed: input.seed,
+        identical: input.identical,
       });
     case "bulk":
       return {

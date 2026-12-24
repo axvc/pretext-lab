@@ -1,4 +1,10 @@
 import { describe, expect, it } from "vitest";
+import {
+  buildBulkSweepPageRunRecord,
+  runBulkSweepSession,
+  type BulkSweepSessionDeps,
+} from "../bench/bulk-sweep";
+import type { BulkStrategy } from "../bench/strategies/bulk-types";
 import type { PageRunRecord } from "../bench/record";
 import { buildStreamPageRunRecord } from "../bench/stream-session";
 import { PageRunRecordSchema, parsePageRunRecord, parseRunRecord, type PageRunRecordInput } from "./schema";
@@ -283,6 +289,138 @@ describe("percentile policy in summary storage", () => {
       p95: 0.3,
     };
     expect(parsePageRunRecord(truncated).ok).toBe(false);
+  });
+});
+
+describe("bulk-sweep nested validation (AXV-813)", () => {
+  function fakeStrategy(name: "canvas" | "pretext"): BulkStrategy {
+    return {
+      name,
+      prepareForTexts: async () => ({
+        prepareMs: 10,
+        measureAll: () => [1],
+        teardown: () => {},
+      }),
+    };
+  }
+
+  async function sweepPage() {
+    const deps: BulkSweepSessionDeps = {
+      now: (() => {
+        let t = 0;
+        return () => {
+          t += 1;
+          return t;
+        };
+      })(),
+      waitForFonts: async () => {},
+      waitForIdle: async () => {},
+      clearCache: () => {},
+      strategies: {
+        canvas: fakeStrategy("canvas"),
+        pretext: fakeStrategy("pretext"),
+      },
+    };
+    const config = {
+      paragraphCounts: [2],
+      strategies: ["canvas"] as const,
+      cacheState: "cold" as const,
+      trials: 2,
+      kMax: 3,
+      checkpoints: [0, 1, 3],
+      seed: 20261213,
+      vocabularySize: 40,
+    };
+    const cells = await runBulkSweepSession({ ...config, strategies: [...config.strategies] }, {}, deps);
+    return buildBulkSweepPageRunRecord({
+      experiment: "02-bulk-sweep",
+      startedAt: new Date("2026-12-24T00:00:00.000Z"),
+      finishedAt: new Date("2026-12-24T00:01:00.000Z"),
+      env: {
+        userAgent: "test",
+        browserName: "chrome",
+        timerPrecisionMs: 0.1,
+        crossOriginIsolated: true,
+        devicePixelRatio: 2,
+        hardwareConcurrency: 8,
+      },
+      config: { ...config, strategies: [...config.strategies] },
+      cells,
+    });
+  }
+
+  it("accepts a consistent bulk-sweep export", async () => {
+    expect(parsePageRunRecord(await sweepPage()).ok).toBe(true);
+  });
+
+  it("rejects a string in checkpoints[].samples", async () => {
+    const page = await sweepPage();
+    (page.cells[0]!.checkpoints[0]!.samples as unknown[])[0] = "bad";
+    const result = parsePageRunRecord(page);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.join("\n")).toMatch(/samples\[0\] must be a finite non-negative number/);
+    }
+  });
+
+  it("rejects a string in prepareSamples", async () => {
+    const page = await sweepPage();
+    (page.cells[0]!.prepareSamples as unknown[])[0] = "bad";
+    const result = parsePageRunRecord(page);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.join("\n")).toMatch(/prepareSamples\[0\] must be a finite non-negative number/);
+    }
+  });
+
+  it("rejects a negative summary.p50", async () => {
+    const page = await sweepPage();
+    page.cells[0]!.checkpoints[0]!.summary = {
+      ...page.cells[0]!.checkpoints[0]!.summary!,
+      p50: -1,
+    };
+    const result = parsePageRunRecord(page);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.join("\n")).toMatch(/summary is invalid/);
+    }
+  });
+
+  it("rejects p95 when n is too small for reportable()", async () => {
+    const page = await sweepPage();
+    const cp = page.cells[0]!.checkpoints[0]!;
+    cp.summary = {
+      ...cp.summary!,
+      p95: 99,
+      n: 2,
+    };
+    cp.nSamples = 2;
+    cp.samples = [1, 2];
+    const result = parsePageRunRecord(page);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.join("\n")).toMatch(/p95 must be omitted when not reportable/);
+    }
+  });
+
+  it("rejects checkpoint k not in config.checkpoints", async () => {
+    const page = await sweepPage();
+    page.cells[0]!.checkpoints[0]!.k = 99;
+    const result = parsePageRunRecord(page);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.join("\n")).toMatch(/checkpoint k=99 is not in config\.checkpoints/);
+    }
+  });
+
+  it("rejects null checkpoint entries without throwing TypeError", async () => {
+    const page = await sweepPage();
+    page.cells[0]!.checkpoints = [null as never];
+    const result = parsePageRunRecord(page);
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.errors.join("\n")).toMatch(/checkpoints\[0\] must be a non-null object/);
+    }
   });
 });
 

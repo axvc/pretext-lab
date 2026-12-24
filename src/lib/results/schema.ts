@@ -99,6 +99,287 @@ export const PageCellSchema = z
     }
   });
 
+type SchemaIssueCtx = {
+  addIssue: (issue: { code: "custom"; message: string }) => void;
+};
+
+function isPositiveInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 1;
+}
+
+function isNonNegInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isInteger(value) && value >= 0;
+}
+
+function isFiniteNonNeg(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+type BulkSweepPage = {
+  config: Record<string, unknown>;
+  cells: Array<Record<string, unknown> & { key: string; nSamples: number }>;
+};
+
+/**
+ * Config axes for a bulk-sweep record.
+ * kMax is the last re-layout index after one prepare. Checkpoints are the
+ * measured K values and must include 0 so prepare-only cost is stored.
+ * trials is the outer repetition count used for median and spread.
+ */
+function validateSweepConfig(cfg: Record<string, unknown>, ctx: SchemaIssueCtx): number[] {
+  if (!isPositiveInt(cfg.kMax)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "bulk-sweep config requires positive integer kMax",
+    });
+  }
+  const checkpoints: number[] = [];
+  if (!Array.isArray(cfg.checkpoints) || cfg.checkpoints.length < 1) {
+    ctx.addIssue({
+      code: "custom",
+      message: "bulk-sweep config requires checkpoints array",
+    });
+  } else {
+    for (const raw of cfg.checkpoints) {
+      if (!isNonNegInt(raw)) {
+        ctx.addIssue({
+          code: "custom",
+          message: "bulk-sweep checkpoints must be non-negative integers",
+        });
+        break;
+      }
+      checkpoints.push(raw);
+    }
+    if (checkpoints.length > 0 && !checkpoints.includes(0)) {
+      ctx.addIssue({
+        code: "custom",
+        message: "bulk-sweep checkpoints must include 0",
+      });
+    }
+  }
+  if (!isPositiveInt(cfg.trials)) {
+    ctx.addIssue({
+      code: "custom",
+      message: "bulk-sweep config requires positive integer trials",
+    });
+  }
+  return checkpoints;
+}
+
+/** Arrays of finite non-negative numbers (samples, widths). */
+function validateFiniteNonNegArray(
+  value: unknown,
+  label: string,
+  field: string,
+  ctx: SchemaIssueCtx,
+): value is number[] {
+  if (!Array.isArray(value)) {
+    ctx.addIssue({
+      code: "custom",
+      message: `${label} requires ${field}`,
+    });
+    return false;
+  }
+  for (let i = 0; i < value.length; i++) {
+    if (!isFiniteNonNeg(value[i])) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: ${field}[${i}] must be a finite non-negative number`,
+      });
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * Nested summary: SummarySchema shape, summary.n === nSamples, and reportable()
+ * quantile policy (no p95/p99 when n is too small or the cell is truncated).
+ */
+function validateSweepSummary(
+  raw: unknown,
+  label: string,
+  field: string,
+  nSamples: number,
+  truncated: boolean,
+  ctx: SchemaIssueCtx,
+): void {
+  if (raw === null || raw === undefined) return;
+  const parsed = SummarySchema.safeParse(raw);
+  if (!parsed.success) {
+    ctx.addIssue({
+      code: "custom",
+      message: `${label}: ${field} is invalid (${formatIssues(parsed.error).join("; ")})`,
+    });
+    return;
+  }
+  const summary = parsed.data;
+  if (summary.n !== nSamples) {
+    ctx.addIssue({
+      code: "custom",
+      message: `${label}: ${field}.n must equal nSamples (${nSamples})`,
+    });
+  }
+  const allowed = reportable(summary, truncated);
+  if (summary.p95 !== undefined && !allowed.p95) {
+    ctx.addIssue({
+      code: "custom",
+      message: `${label}: ${field}.p95 must be omitted when not reportable (n < 100 or truncated)`,
+    });
+  }
+  if (summary.p99 !== undefined && !allowed.p99) {
+    ctx.addIssue({
+      code: "custom",
+      message: `${label}: ${field}.p99 must be omitted when not reportable (n < 500 or truncated)`,
+    });
+  }
+}
+
+/**
+ * Per-cell width sequence and prepare samples.
+ * widths holds the pane width applied at each layout K=1..kMax, so its length
+ * must match kMax. prepareSamples is the list of timed prepare() walls.
+ */
+function validateSweepCellWidthsAndPrepare(
+  cell: Record<string, unknown>,
+  label: string,
+  kMax: unknown,
+  truncated: boolean,
+  ctx: SchemaIssueCtx,
+): void {
+  if (validateFiniteNonNegArray(cell.widths, label, "widths", ctx)) {
+    if (isPositiveInt(kMax) && cell.widths.length !== kMax) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: widths.length must equal kMax`,
+      });
+    }
+  }
+  if (validateFiniteNonNegArray(cell.prepareSamples, label, "prepareSamples", ctx)) {
+    validateSweepSummary(
+      cell.prepareSummary,
+      label,
+      "prepareSummary",
+      cell.prepareSamples.length,
+      truncated,
+      ctx,
+    );
+  }
+}
+
+/**
+ * Checkpoint K set vs config.checkpoints: exact match on success; every present
+ * k must be in config for failed cells (partial lists are allowed).
+ */
+function validateSweepCheckpointKSet(
+  presentKs: number[],
+  configCheckpoints: number[],
+  label: string,
+  failed: boolean,
+  ctx: SchemaIssueCtx,
+): void {
+  if (configCheckpoints.length === 0) return;
+  const allowed = new Set(configCheckpoints);
+  for (const k of presentKs) {
+    if (!allowed.has(k)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: checkpoint k=${k} is not in config.checkpoints`,
+      });
+      return;
+    }
+  }
+  if (failed) return;
+  const present = new Set(presentKs);
+  if (present.size !== allowed.size || ![...allowed].every((k) => present.has(k))) {
+    ctx.addIssue({
+      code: "custom",
+      message: `${label}: checkpoints must match config.checkpoints exactly`,
+    });
+  }
+}
+
+/**
+ * Per-checkpoint sample lists and nested summaries. Every entry must be a
+ * non-null plain object (never throw TypeError on null). Stops at the first
+ * structural error in a cell.
+ */
+function validateSweepCheckpointSamples(
+  checkpoints: unknown[],
+  label: string,
+  truncated: boolean,
+  ctx: SchemaIssueCtx,
+): number[] | null {
+  const presentKs: number[] = [];
+  for (let i = 0; i < checkpoints.length; i++) {
+    const raw = checkpoints[i];
+    if (!isPlainObject(raw)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: checkpoints[${i}] must be a non-null object`,
+      });
+      return null;
+    }
+    if (!isNonNegInt(raw.k)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: checkpoint k must be a non-negative integer`,
+      });
+      return null;
+    }
+    presentKs.push(raw.k);
+    if (!validateFiniteNonNegArray(raw.samples, label, `checkpoints[${i}].samples`, ctx)) {
+      return null;
+    }
+    if (!isNonNegInt(raw.nSamples)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: checkpoint K=${raw.k} requires nSamples`,
+      });
+      return null;
+    }
+    if (raw.samples.length !== raw.nSamples) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label}: checkpoint K=${raw.k} nSamples must equal samples.length`,
+      });
+      return null;
+    }
+    validateSweepSummary(raw.summary, label, `checkpoints[${i}].summary`, raw.nSamples, truncated, ctx);
+  }
+  return presentKs;
+}
+
+/**
+ * Extra checks for bulk-sweep page records (AXV-813).
+ * PageCellSchema stays loose so older Exp 01 / Exp 02 files still parse.
+ */
+function refineBulkSweepPage(page: BulkSweepPage, ctx: SchemaIssueCtx): void {
+  const configCheckpoints = validateSweepConfig(page.config, ctx);
+
+  for (const cell of page.cells) {
+    const label = `bulk-sweep cell ${cell.key}`;
+    const truncated = cell.truncated === true;
+    const failed = cell.error !== null && cell.error !== undefined;
+    if (!Array.isArray(cell.checkpoints)) {
+      ctx.addIssue({
+        code: "custom",
+        message: `${label} requires checkpoints`,
+      });
+      continue;
+    }
+    validateSweepCellWidthsAndPrepare(cell, label, page.config.kMax, truncated, ctx);
+    const presentKs = validateSweepCheckpointSamples(cell.checkpoints, label, truncated, ctx);
+    if (presentKs !== null) {
+      validateSweepCheckpointKSet(presentKs, configCheckpoints, label, failed, ctx);
+    }
+  }
+}
+
 export const PageRunRecordSchema = z
   .looseObject({
     schemaVersion: z.literal(1),
@@ -285,6 +566,11 @@ export const PageRunRecordSchema = z
           });
         }
       }
+    }
+
+    // Exp 02 bulk-sweep (AXV-813): cumulative prepare+layout checkpoints.
+    if (mode === "bulk-sweep") {
+      refineBulkSweepPage(page as BulkSweepPage, ctx);
     }
   });
 

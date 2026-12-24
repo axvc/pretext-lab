@@ -1,8 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  bulkSweepRunOptsToConfig,
   installBenchApi,
   parseAutoParams,
   parseBulkAutoParams,
+  parseBulkSweepAutoParams,
   parseStreamAutoParams,
   type BenchAdapter,
   type BenchApi,
@@ -169,6 +171,62 @@ describe("parseStreamAutoParams", () => {
       fixedChunkSize: 4,
       warmup: 1,
       label: "stream",
+    });
+  });
+});
+
+describe("parseBulkSweepAutoParams", () => {
+  it("returns null unless auto=1 and mode=bulk-sweep", () => {
+    expect(parseBulkSweepAutoParams("?auto=1")).toBeNull();
+    expect(parseBulkSweepAutoParams("?auto=1&mode=bulk")).toBeNull();
+  });
+
+  it("parses n, strategies, cache, and trials", () => {
+    expect(
+      parseBulkSweepAutoParams(
+        "?auto=1&mode=bulk-sweep&n=1000,5000&strategies=canvas,pretext&cache=warm&trials=25&seed=20261213&label=sweep",
+      ),
+    ).toEqual({
+      paragraphCounts: [1000, 5000],
+      strategies: ["canvas", "pretext"],
+      cacheState: "warm",
+      trials: 25,
+      seed: 20261213,
+      label: "sweep",
+    });
+  });
+
+  it("maps iterations onto trials in the session config", () => {
+    expect(
+      bulkSweepRunOptsToConfig({
+        paragraphCounts: [100],
+        iterations: 7,
+        cacheState: "cold",
+      }),
+    ).toMatchObject({
+      paragraphCounts: [100],
+      trials: 7,
+      cacheState: "cold",
+      seed: 20261213,
+    });
+  });
+
+  it("derives checkpoints from kMax when checkpoints are omitted", () => {
+    expect(bulkSweepRunOptsToConfig({ kMax: 3 })).toMatchObject({
+      kMax: 3,
+      checkpoints: [0, 1, 2, 3],
+    });
+    expect(bulkSweepRunOptsToConfig({ kMax: 5 })).toMatchObject({
+      kMax: 5,
+      checkpoints: [0, 1, 2, 3, 5],
+    });
+    expect(bulkSweepRunOptsToConfig({ kMax: 10 })).toMatchObject({
+      kMax: 10,
+      checkpoints: [0, 1, 2, 3, 5, 8, 10],
+    });
+    expect(bulkSweepRunOptsToConfig({ kMax: 60 })).toMatchObject({
+      kMax: 60,
+      checkpoints: [0, 1, 2, 3, 5, 8, 13, 20, 35, 60],
     });
   });
 });

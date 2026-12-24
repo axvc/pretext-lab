@@ -1,21 +1,31 @@
 import { describe, expect, it } from "vitest";
 import {
   argvFlags,
+  assertBulkSweepRejectsMaxDurationMs,
   benchPageUrl,
   buildBulkCanaryOpts,
   buildBulkMainOpts,
+  buildBulkSweepMainOpts,
   buildSingleMainOpts,
   buildStreamMainOpts,
   bulkCanaryCellKey,
   bulkPlanKeys,
   bulkSampleCostsForRun,
+  bulkSweepPlanKeys,
+  cellCountForMode,
+  defaultBulkSweepParagraphCounts,
+  defaultBulkSweepTrials,
   defaultStreamTokenCounts,
   flagPresent,
+  formatBenchRunStartLog,
+  maxDurationForSlotDeadline,
+  planKeysForMode,
   parseBenchMode,
   parseBrowsers,
   parseBulkCacheState,
   parseBulkScenarios,
   parseBulkStrategies,
+  parseBulkSweepStrategies,
   parseNumberList,
   parseStreamChunkMode,
   parseStreamStrategies,
@@ -34,14 +44,15 @@ describe("parseBenchMode", () => {
     expect(parseBenchMode("single")).toBe("single");
   });
 
-  it("accepts bulk and stream", () => {
+  it("accepts bulk, stream, and bulk-sweep", () => {
     expect(parseBenchMode("bulk")).toBe("bulk");
     expect(parseBenchMode("stream")).toBe("stream");
+    expect(parseBenchMode("bulk-sweep")).toBe("bulk-sweep");
   });
 
   it("rejects unknown modes", () => {
     expect(() => parseBenchMode("matrix")).toThrow(/unknown --mode/);
-    expect(() => parseBenchMode("matrix")).toThrow(/single, bulk, or stream/);
+    expect(() => parseBenchMode("matrix")).toThrow(/single, bulk, stream, or bulk-sweep/);
   });
 });
 
@@ -61,6 +72,12 @@ describe("benchPageUrl", () => {
   it("opens the stream harness at /bench/stream", () => {
     expect(benchPageUrl("http://127.0.0.1:4321", "stream", "ignored")).toBe(
       "http://127.0.0.1:4321/bench/stream",
+    );
+  });
+
+  it("opens the bulk-sweep harness at /bench/bulk-sweep", () => {
+    expect(benchPageUrl("http://127.0.0.1:4321", "bulk-sweep", "ignored")).toBe(
+      "http://127.0.0.1:4321/bench/bulk-sweep",
     );
   });
 });
@@ -166,6 +183,112 @@ describe("bulk plan helpers", () => {
     expect(
       bulkPlanKeys([10], ["first-render"], ["dom-batched", "canvas"]),
     ).toEqual(["dom-batched-first-render-n10", "canvas-first-render-n10"]);
+  });
+});
+
+describe("bulk-sweep plan helpers", () => {
+  it("buildBulkSweepMainOpts carries cache, trials, and N", () => {
+    const opts = buildBulkSweepMainOpts({
+      paragraphCounts: [1000, 5000],
+      strategies: ["canvas", "pretext"],
+      cacheState: "warm",
+      trials: 25,
+      warmup: 5,
+      cooldownMs: 500,
+      seed: 20261213,
+      identical: false,
+      label: "c:chrome:r1",
+    });
+    expect(opts).toMatchObject({
+      paragraphCounts: [1000, 5000],
+      strategies: ["canvas", "pretext"],
+      cacheState: "warm",
+      trials: 25,
+      seed: 20261213,
+    });
+  });
+
+  it("bulkSweepPlanKeys covers strategy × cache × N", () => {
+    expect(bulkSweepPlanKeys([1000], ["canvas", "pretext"], "cold")).toEqual([
+      "canvas-sweep-cold-n1000",
+      "pretext-sweep-cold-n1000",
+    ]);
+  });
+
+  it("defaults differ for smoke vs benchmark", () => {
+    expect(defaultBulkSweepParagraphCounts("smoke")).toEqual([100]);
+    expect(defaultBulkSweepParagraphCounts("benchmark")).toEqual([1000, 5000]);
+    expect(defaultBulkSweepTrials("smoke")).toBe(5);
+    expect(defaultBulkSweepTrials("benchmark")).toBe(25);
+  });
+
+  it("parseBulkSweepStrategies rejects DOM series", () => {
+    expect(parseBulkSweepStrategies(undefined)).toEqual(["canvas", "pretext"]);
+    expect(() => parseBulkSweepStrategies("dom-batched")).toThrow(/unknown bulk-sweep strategy/);
+  });
+
+  it("slotDeadlineMs gives bulk-sweep a generous wall", () => {
+    const ms = slotDeadlineMs({ mode: "bulk-sweep", cellCount: 4, maxDurationMs: undefined });
+    expect(ms).toBeGreaterThan(30 * 60_000);
+  });
+
+  it("planKeysForMode and cellCountForMode cover bulk-sweep cells", () => {
+    const keys = planKeysForMode({
+      mode: "bulk-sweep",
+      lengths: [],
+      paragraphCounts: [1000, 5000],
+      bulkScenarios: [],
+      bulkStrategies: [],
+      tokenCounts: [],
+      streamStrategies: [],
+      chunkMode: "bpe-like",
+      bulkSweepStrategies: ["canvas", "pretext"],
+      cacheState: "warm",
+    });
+    expect(keys).toEqual([
+      "canvas-sweep-warm-n1000",
+      "canvas-sweep-warm-n5000",
+      "pretext-sweep-warm-n1000",
+      "pretext-sweep-warm-n5000",
+    ]);
+    expect(
+      cellCountForMode({
+        mode: "bulk-sweep",
+        lengths: [],
+        paragraphCounts: [1000, 5000],
+        bulkScenarios: [],
+        bulkStrategies: [],
+        tokenCounts: [],
+        streamStrategies: [],
+        bulkSweepStrategies: ["canvas", "pretext"],
+      }),
+    ).toBe(4);
+    expect(
+      maxDurationForSlotDeadline({
+        mode: "bulk-sweep",
+        maxDurationMs: 60_000,
+      }),
+    ).toBeUndefined();
+  });
+
+  it("formatBenchRunStartLog includes cache and trials for bulk-sweep", () => {
+    expect(
+      formatBenchRunStartLog({
+        mode: "bulk-sweep",
+        seed: 20261213,
+        campaignId: "exp02-bulk-sweep-cold",
+        kind: "benchmark",
+        headless: false,
+        allowTruncation: false,
+        cacheState: "cold",
+        paragraphCounts: [1000, 5000],
+        tokenCounts: [],
+        bulkSweepTrials: 25,
+        bulkSweepStrategies: ["canvas", "pretext"],
+        streamChunkMode: "bpe-like",
+        streamStrategies: [],
+      }),
+    ).toContain("cache=cold n=1000,5000 trials=25");
   });
 });
 
@@ -277,6 +400,13 @@ describe("parsers", () => {
     expect(flagPresent(["--max-duration-ms=5000"], "max-duration-ms")).toBe(true);
     expect(flagPresent(["--cache", "cold"], "cache")).toBe(true);
     expect(flagPresent(["--n", "1000"], "n")).toBe(true);
+  });
+
+  it("rejects --max-duration-ms for bulk-sweep", () => {
+    expect(() => assertBulkSweepRejectsMaxDurationMs(false)).not.toThrow();
+    expect(() => assertBulkSweepRejectsMaxDurationMs(true)).toThrow(
+      /bulk-sweep does not support --max-duration-ms/,
+    );
   });
 });
 

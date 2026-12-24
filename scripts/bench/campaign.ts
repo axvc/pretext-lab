@@ -1,5 +1,7 @@
+import type { BulkSweepStrategyName } from "../../src/lib/bench/bulk-sweep";
 import { mulberry32 } from "../../src/lib/bench/random";
 import type { StreamChunkMode } from "../../src/lib/bench/stream-fixtures";
+import type { BulkCacheState } from "../../src/lib/bench/strategies/bulk-types";
 import type { StreamStrategyName } from "../../src/lib/bench/strategies/stream-types";
 import type { RunKind } from "../../src/lib/results/schema";
 import type { BrowserName } from "./types";
@@ -76,6 +78,38 @@ export function streamCampaignConfig(input: {
     cooldownMs: input.cooldownMs,
     betweenRunsMs: input.betweenRunsMs,
     headless: input.headless,
+  };
+}
+
+/** Manifest config fragment for a bulk-sweep campaign (AXV-813). */
+export function bulkSweepCampaignConfig(input: {
+  paragraphCounts: number[];
+  strategies: BulkSweepStrategyName[];
+  cacheState: BulkCacheState;
+  trials: number;
+  warmup: number;
+  cooldownMs: number;
+  betweenRunsMs: number;
+  headless: boolean;
+  browsers: BrowserName[];
+  repeats: number;
+  seed: number;
+}): Record<string, unknown> {
+  return {
+    mode: "bulk-sweep",
+    experiment: "02-bulk-sweep",
+    browsers: input.browsers,
+    repeats: input.repeats,
+    paragraphCounts: input.paragraphCounts,
+    strategies: input.strategies,
+    cacheState: input.cacheState,
+    trials: input.trials,
+    workCells: input.paragraphCounts.length * input.strategies.length,
+    warmup: input.warmup,
+    cooldownMs: input.cooldownMs,
+    betweenRunsMs: input.betweenRunsMs,
+    headless: input.headless,
+    seed: input.seed,
   };
 }
 

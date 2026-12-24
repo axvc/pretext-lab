@@ -39,7 +39,13 @@ import {
   type BrowserName,
   type DevtoolsProbe,
 } from "./browsers";
-import { createManifest, planCampaign, streamCampaignConfig, type Manifest } from "./campaign";
+import {
+  bulkSweepCampaignConfig,
+  createManifest,
+  planCampaign,
+  streamCampaignConfig,
+  type Manifest,
+} from "./campaign";
 import { sleep, withDeadline } from "./deadline";
 import { realExec } from "./exec";
 import { collectHostEnv, type HostSnapshot } from "./host-env";
@@ -70,6 +76,7 @@ import {
   runBulkCanaryBookends,
 } from "./bulk-canary-flow";
 import { BULK_CELL_WALL_CAP_MS } from "../../src/lib/bench/bulk-sampling";
+import type { BulkSweepStrategyName } from "../../src/lib/bench/bulk-sweep";
 import { STREAM_CELL_WALL_CAP_MS } from "../../src/lib/bench/stream-sampling";
 import type { StreamChunkMode } from "../../src/lib/bench/stream-fixtures";
 import type { StreamStrategyName } from "../../src/lib/bench/strategies/stream-types";
@@ -78,16 +85,21 @@ import {
   benchPageUrl,
   buildBulkCanaryOpts,
   buildBulkMainOpts,
+  buildBulkSweepMainOpts,
   buildSingleMainOpts,
   buildStreamMainOpts,
   bulkPlanKeys,
   bulkSampleCostsForRun,
+  bulkSweepPlanKeys,
+  defaultBulkSweepParagraphCounts,
+  defaultBulkSweepTrials,
   defaultStreamTokenCounts,
   flagPresent,
   parseBenchMode,
   parseBrowsers,
   parseBulkScenarios,
   parseBulkStrategies,
+  parseBulkSweepStrategies,
   parseNumberList,
   parseStreamChunkMode,
   parseStreamStrategies,
@@ -98,6 +110,7 @@ import {
   STREAM_CANARY_PARAGRAPH_COUNT,
   streamPlanKeys,
   type BulkPageOpts,
+  type BulkSweepPageOpts,
   type SinglePageOpts,
   type StreamPageOpts,
 } from "./run-config";
@@ -384,6 +397,37 @@ function streamRunStepTimeoutMs(cellCount: number): number {
   return Math.max(1, cellCount) * (STREAM_CELL_WALL_CAP_MS + 15_000) + 60_000;
 }
 
+async function runBulkSweepPage(
+  browser: WebdriverIO.Browser,
+  opts: BulkSweepPageOpts,
+): Promise<Record<string, unknown>> {
+  const result = await browser.execute(async (runOpts: BulkSweepPageOpts) => {
+    const api = window.__bench;
+    if (!api) return { __error: "window.__bench missing" };
+    if (typeof api.runBulkSweep !== "function") {
+      return { __error: "window.__bench.runBulkSweep missing" };
+    }
+    try {
+      return await api.runBulkSweep(runOpts as never);
+    } catch (e: unknown) {
+      return { __error: String(e) };
+    }
+  }, opts);
+  if (result && typeof result === "object" && "__error" in (result as object)) {
+    throw new Error(String((result as { __error: string }).__error));
+  }
+  return result as Record<string, unknown>;
+}
+
+/** Soft cap for one bulk-sweep runBulkSweep call: wall per cell + slack. */
+function bulkSweepRunStepTimeoutMs(cellCount: number): number {
+  return slotDeadlineMs({
+    mode: "bulk-sweep",
+    cellCount: Math.max(1, cellCount),
+    maxDurationMs: undefined,
+  });
+}
+
 type BulkCanaryPageResult = {
   cell: string;
   p50: number;
@@ -571,6 +615,14 @@ async function main(): Promise<void> {
       --n 50,100 --strategies dom,canvas,pretext --chunk-mode bpe-like \\
       --campaign <id> --kind benchmark --seed <n>
 
+  Bulk-sweep re-layout break-even (AXV-813 harness at /bench/bulk-sweep):
+    pnpm bench:run -- --mode bulk-sweep --browsers chrome,firefox,safari \\
+      --n 1000,5000 --strategies canvas,pretext --cache cold \\
+      --campaign exp02-bulk-sweep-cold-<id> --kind benchmark --seed 20261213
+    pnpm bench:run -- --mode bulk-sweep --browsers chrome,firefox,safari \\
+      --n 1000,5000 --strategies canvas,pretext --cache warm \\
+      --campaign exp02-bulk-sweep-warm-<id> --kind benchmark --seed 20261213
+
   Cold vs warm mini-study at N=1000 (AXV-629), six runs (3 browsers × cold/warm):
     pnpm bench:run -- --mode bulk --browsers chrome,firefox,safari \\
       --n 1000 --scenarios first-render,re-layout --cache cold \\
@@ -613,7 +665,12 @@ Stream smoke (3 browsers, N=20, all stream strategies):
     --n 20 --strategies dom,canvas,pretext --chunk-mode bpe-like \\
     --repeats 1 --allow-truncation --campaign smoke-stream-<id>
 
-Cache mode (bulk only):
+Bulk-sweep smoke (small N, few outer trials):
+  pnpm bench:run -- --mode bulk-sweep --kind smoke --browsers chrome \\
+    --n 100 --strategies canvas,pretext --cache cold --repeats 1 \\
+    --allow-truncation --campaign smoke-bulk-sweep-<id> --seed 20261213
+
+Cache mode (bulk and bulk-sweep):
   --cache cold|warm           AXV-629; default cold when omitted.
                               warm runs an untimed pre-warm before timed prepare
                               (required for single-N fresh-page mini-study runs).
@@ -665,17 +722,20 @@ Stream chunking:
     Boolean(values["allow-truncation"]) || kind === "smoke" || kind === "exploratory";
   const hasExplicitSampleCosts = Object.keys(sampleCostMsByKey).length > 0;
 
-  // Mode-specific defaults. Exp 01 keeps historical CLI defaults. Bulk/stream omit
-  // maxDurationMs unless the caller sets them so in-page planners decide.
-  const warmupDefault = mode === "bulk" ? 5 : mode === "stream" ? 0 : 500;
+  // Mode-specific defaults. Exp 01 keeps historical CLI defaults. Bulk/stream/sweep
+  // omit maxDurationMs unless the caller sets them so in-page planners decide.
+  const warmupDefault =
+    mode === "bulk" || mode === "bulk-sweep" ? 5 : mode === "stream" ? 0 : 500;
   const warmup = Number(values.warmup ?? String(warmupDefault));
   const iterationsExplicit = flagPresent(flags, "iterations");
   const maxDurationExplicit = flagPresent(flags, "max-duration-ms");
   const iterations = Number(
-    values.iterations ?? (mode === "bulk" || mode === "stream" ? "0" : "1000"),
+    values.iterations ??
+      (mode === "bulk" || mode === "stream" || mode === "bulk-sweep" ? "0" : "1000"),
   );
   const maxDurationMs = Number(
-    values["max-duration-ms"] ?? (mode === "bulk" || mode === "stream" ? "0" : "60000"),
+    values["max-duration-ms"] ??
+      (mode === "bulk" || mode === "stream" || mode === "bulk-sweep" ? "0" : "60000"),
   );
   const bulkIterations = mode === "bulk" && iterationsExplicit ? iterations : undefined;
   const bulkMaxDurationMs = mode === "bulk" && maxDurationExplicit ? maxDurationMs : undefined;
@@ -687,6 +747,8 @@ Stream chunking:
   let bulkScenarios = parseBulkScenarios(undefined);
   let bulkStrategies = parseBulkStrategies(undefined);
   let streamStrategies: StreamStrategyName[] = parseStreamStrategies(undefined);
+  let bulkSweepStrategies: BulkSweepStrategyName[] = parseBulkSweepStrategies(undefined);
+  let bulkSweepTrials = defaultBulkSweepTrials(kind);
   let streamChunkMode: StreamChunkMode = "bpe-like";
   let streamFixedChunkSize: number | undefined;
   let identical = false;
@@ -705,6 +767,23 @@ Stream chunking:
         cache: values.cache,
         cacheState: values["cache-state"],
       });
+    } else if (mode === "bulk-sweep") {
+      paragraphCounts = parseNumberList(
+        values.n ?? values["paragraph-counts"],
+        defaultBulkSweepParagraphCounts(kind),
+      );
+      bulkSweepStrategies = parseBulkSweepStrategies(values.strategies);
+      identical = Boolean(values.identical);
+      cacheState = resolveBulkCacheStateFlag({
+        cache: values.cache,
+        cacheState: values["cache-state"],
+      });
+      bulkSweepTrials = iterationsExplicit
+        ? iterations
+        : defaultBulkSweepTrials(kind);
+      if (!Number.isFinite(bulkSweepTrials) || bulkSweepTrials < 1) {
+        throw new Error(`bulk-sweep trials must be >= 1, got ${bulkSweepTrials}`);
+      }
     } else if (mode === "stream") {
       tokenCounts = parseNumberList(
         values.n,
@@ -730,18 +809,22 @@ Stream chunking:
   console.log(
     mode === "bulk"
       ? `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation} cache=${cacheState} n=${paragraphCounts.join(",")}`
-      : mode === "stream"
-        ? `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation} n=${tokenCounts.join(",")} chunkMode=${streamChunkMode} strategies=${streamStrategies.join(",")}`
-        : `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation}`,
+      : mode === "bulk-sweep"
+        ? `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation} cache=${cacheState} n=${paragraphCounts.join(",")} trials=${bulkSweepTrials} strategies=${bulkSweepStrategies.join(",")}`
+        : mode === "stream"
+          ? `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation} n=${tokenCounts.join(",")} chunkMode=${streamChunkMode} strategies=${streamStrategies.join(",")}`
+          : `mode=${mode} seed=${seed} campaign=${campaignId} kind=${kind} headless=${headless} allowTruncation=${allowTruncation}`,
   );
 
   // Static budget preflight when --sample-cost-ms covers planned cells.
   const planKeys =
     mode === "bulk"
       ? bulkPlanKeys(paragraphCounts, bulkScenarios, bulkStrategies)
-      : mode === "stream"
-        ? streamPlanKeys(tokenCounts, streamStrategies, streamChunkMode)
-        : singlePlanKeys(lengths);
+      : mode === "bulk-sweep"
+        ? bulkSweepPlanKeys(paragraphCounts, bulkSweepStrategies, cacheState)
+        : mode === "stream"
+          ? streamPlanKeys(tokenCounts, streamStrategies, streamChunkMode)
+          : singlePlanKeys(lengths);
   const planWithCosts = planKeys
     .filter((key) => sampleCostMsByKey[key] !== undefined)
     .map((key) => ({ key, sampleMs: sampleCostMsByKey[key]! }));
@@ -757,7 +840,10 @@ Stream chunking:
         process.exit(2);
       }
     }
-  } else if (planWithCosts.length > 0 && (mode === "bulk" || mode === "stream")) {
+  } else if (
+    planWithCosts.length > 0 &&
+    (mode === "bulk" || mode === "stream" || mode === "bulk-sweep")
+  ) {
     // Planned n depends on pass/token cost; log covered keys only. In-page estimate still runs.
     console.log(
       `budget: explicit sample costs for ${planWithCosts.length}/${planKeys.length} ${mode} cells`,
@@ -883,32 +969,46 @@ Stream chunking:
               browsers,
               repeats,
             })
-          : {
-              mode,
-              experiment: mode === "bulk" ? "02-bulk-harness" : experiment,
-              browsers,
-              repeats,
-              ...(mode === "bulk"
-                ? {
-                    paragraphCounts,
-                    scenarios: bulkScenarios,
-                    strategies: bulkStrategies,
-                    identical,
-                    cacheState,
-                    iterations: bulkIterations ?? null,
-                    maxDurationMs: bulkMaxDurationMs ?? null,
-                  }
-                : {
-                    lengths,
-                    iterations,
-                    maxDurationMs,
-                    batchSize: batchSize ?? null,
-                  }),
-              warmup,
-              cooldownMs,
-              betweenRunsMs,
-              headless,
-            },
+          : mode === "bulk-sweep"
+            ? bulkSweepCampaignConfig({
+                paragraphCounts,
+                strategies: bulkSweepStrategies,
+                cacheState,
+                trials: bulkSweepTrials,
+                warmup,
+                cooldownMs,
+                betweenRunsMs,
+                headless,
+                browsers,
+                repeats,
+                seed,
+              })
+            : {
+                mode,
+                experiment: mode === "bulk" ? "02-bulk-harness" : experiment,
+                browsers,
+                repeats,
+                ...(mode === "bulk"
+                  ? {
+                      paragraphCounts,
+                      scenarios: bulkScenarios,
+                      strategies: bulkStrategies,
+                      identical,
+                      cacheState,
+                      iterations: bulkIterations ?? null,
+                      maxDurationMs: bulkMaxDurationMs ?? null,
+                    }
+                  : {
+                      lengths,
+                      iterations,
+                      maxDurationMs,
+                      batchSize: batchSize ?? null,
+                    }),
+                warmup,
+                cooldownMs,
+                betweenRunsMs,
+                headless,
+              },
       slots,
     });
     const campaignPath = path.join(paths(root).local, "campaigns", `${campaignId}.json`);
@@ -917,9 +1017,11 @@ Stream chunking:
     const cellsEstimate =
       mode === "bulk"
         ? paragraphCounts.length * bulkScenarios.length * bulkStrategies.length
-        : mode === "stream"
-          ? tokenCounts.length * streamStrategies.length
-          : lengths.length * 3; // dom, canvas, pretext
+        : mode === "bulk-sweep"
+          ? paragraphCounts.length * bulkSweepStrategies.length
+          : mode === "stream"
+            ? tokenCounts.length * streamStrategies.length
+            : lengths.length * 3; // dom, canvas, pretext
     const deadlineMs = slotDeadlineMs({
       mode,
       cellCount: cellsEstimate,
@@ -928,7 +1030,9 @@ Stream chunking:
           ? bulkMaxDurationMs
           : mode === "stream"
             ? streamMaxDurationMs
-            : maxDurationMs,
+            : mode === "bulk-sweep"
+              ? undefined
+              : maxDurationMs,
     });
 
     const summaryRows: Array<{
@@ -938,6 +1042,7 @@ Stream chunking:
       canvas5000?: number;
       bulkHighlight?: number;
       streamHighlight?: number;
+      bulkSweepHighlight?: number;
       n: number;
       truncated: boolean;
       canaryDrift?: number;
@@ -1088,13 +1193,15 @@ Stream chunking:
             /** Safari bulk/stream: end canary ran after a fresh WebDriver session (AXV-767). */
             let endCanaryFreshSession = false;
 
-            if (mode === "bulk" || mode === "stream") {
-              // Bulk and stream reuse the same canary bookends (AXV-764 / AXV-767 / AXV-801 / AXV-811).
-              // Bulk floors canary N at CANARY_MIN_PARAGRAPH_COUNT; stream keeps a fixed
-              // bulk canary N so tokenCounts do not change the machine bookend.
-              // Main work calls runStream on /bench/stream.
+            if (mode === "bulk" || mode === "stream" || mode === "bulk-sweep") {
+              // Bulk, stream, and bulk-sweep reuse the same canary bookends
+              // (AXV-764 / AXV-767 / AXV-801 / AXV-811 / AXV-813).
+              // Bulk and bulk-sweep floor canary N at CANARY_MIN_PARAGRAPH_COUNT;
+              // stream keeps a fixed bulk canary N so tokenCounts do not change
+              // the machine bookend. Main work calls runBulk / runStream /
+              // runBulkSweep on the matching /bench/* page.
               const canaryN =
-                mode === "bulk"
+                mode === "bulk" || mode === "bulk-sweep"
                   ? resolveBulkCanaryParagraphCount(paragraphCounts)
                   : STREAM_CANARY_PARAGRAPH_COUNT;
               const canaryOpts = buildBulkCanaryOpts({
@@ -1139,6 +1246,20 @@ Stream chunking:
                       allowTruncation,
                       sampleCostMsByKey: costsForRun,
                       seed,
+                      label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
+                    })
+                  : null;
+              const bulkSweepMainOpts =
+                mode === "bulk-sweep"
+                  ? buildBulkSweepMainOpts({
+                      paragraphCounts,
+                      strategies: bulkSweepStrategies,
+                      cacheState,
+                      trials: bulkSweepTrials,
+                      warmup,
+                      cooldownMs,
+                      seed,
+                      identical,
                       label: `${campaignId}:${slot.browser}:r${slot.repeat}`,
                     })
                   : null;
@@ -1231,6 +1352,26 @@ Stream chunking:
                       "runBulk",
                       runTimeoutMs,
                       () => runBulkPage(handle!.browser, bulkMainOpts),
+                      async () => undefined,
+                    );
+                  }
+
+                  if (mode === "bulk-sweep" && bulkSweepMainOpts) {
+                    const sweepCellCount = bulkSweepPlanKeys(
+                      bulkSweepMainOpts.paragraphCounts,
+                      bulkSweepMainOpts.strategies,
+                      bulkSweepMainOpts.cacheState,
+                    ).length;
+                    const runTimeoutMs = bulkSweepRunStepTimeoutMs(sweepCellCount);
+                    console.log(
+                      `budget: bulk-sweep runBulkSweep (${sweepCellCount} cells, ` +
+                        `${bulkSweepMainOpts.trials} trials, ` +
+                        `step timeout ${Math.round(runTimeoutMs / 1000)}s)`,
+                    );
+                    return withPageStepTimeout(
+                      "runBulkSweep",
+                      runTimeoutMs,
+                      () => runBulkSweepPage(handle!.browser, bulkSweepMainOpts),
                       async () => undefined,
                     );
                   }
@@ -1367,7 +1508,7 @@ Stream chunking:
             if (canaryBatchMs < 20 * timerPrecision) {
               const msg =
                 `canary batch duration ${canaryBatchMs.toFixed(2)}ms < 20 * timerPrecision (${timerPrecision}ms)`;
-              if (mode === "bulk" || mode === "stream") {
+              if (mode === "bulk" || mode === "stream" || mode === "bulk-sweep") {
                 throw new Error(`${mode} ${msg}`);
               }
               console.warn(`warn: ${msg}`);
@@ -1470,9 +1611,10 @@ Stream chunking:
               runId: record.runId,
               dom5000: cellP50(record.page, "dom-5000") ?? undefined,
               canvas5000: cellP50(record.page, "canvas-5000") ?? undefined,
-              // Bulk/stream summary uses canary batch-wall p50 (not a page cell).
+              // Bulk/stream/sweep summary uses canary batch-wall p50 (not a page cell).
               bulkHighlight: mode === "bulk" ? startP50 : undefined,
               streamHighlight: mode === "stream" ? startP50 : undefined,
+              bulkSweepHighlight: mode === "bulk-sweep" ? startP50 : undefined,
               n,
               truncated,
               canaryDrift: Number(canaryDriftPct(record.canary!).toFixed(2)),
@@ -1535,6 +1677,23 @@ Stream chunking:
             row.browser,
             row.runId,
             row.bulkHighlight?.toFixed(3) ?? "-",
+            row.n,
+            row.truncated,
+            row.canaryDrift ?? "-",
+            row.status,
+          ].join("\t"),
+        );
+      }
+    } else if (mode === "bulk-sweep") {
+      console.log(
+        "browser\trunId\tbulk_sweep_canary_p50\tn\ttruncated\tcanaryDrift%\tstatus",
+      );
+      for (const row of summaryRows) {
+        console.log(
+          [
+            row.browser,
+            row.runId,
+            row.bulkSweepHighlight?.toFixed(3) ?? "-",
             row.n,
             row.truncated,
             row.canaryDrift ?? "-",

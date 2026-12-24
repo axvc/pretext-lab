@@ -1,12 +1,18 @@
 import type { BulkPageRunRecord } from "./bulk-session";
+import type { BulkSweepPageRunRecord } from "./bulk-sweep";
 import type { PageRunRecord } from "./record";
 import type { StreamPageRunRecord } from "./stream-session";
 
 /**
  * Any browser-side run record the page can export: Exp 01 single, Exp 02 bulk,
- * or Exp 04 stream. Host wrap facts are added later by `pnpm results:wrap`.
+ * Exp 02 bulk-sweep, or Exp 04 stream. Host wrap facts are added later by
+ * `pnpm results:wrap`.
  */
-export type ExportablePageRecord = PageRunRecord | BulkPageRunRecord | StreamPageRunRecord;
+export type ExportablePageRecord =
+  | PageRunRecord
+  | BulkPageRunRecord
+  | BulkSweepPageRunRecord
+  | StreamPageRunRecord;
 
 /**
  * Narrows a run record to one cell. The result is still a valid page record:

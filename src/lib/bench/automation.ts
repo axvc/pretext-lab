@@ -5,6 +5,15 @@ import type {
   BulkHeightProbeRow,
   BulkPageRunRecord,
 } from "./bulk-session";
+import type {
+  BulkSweepPageRunRecord,
+  BulkSweepSessionConfig,
+  BulkSweepStrategyName,
+} from "./bulk-sweep";
+import {
+  BULK_SWEEP_DEFAULT_SEED,
+  BULK_SWEEP_STRATEGY_NAMES,
+} from "./bulk-sweep";
 import type { PageRunRecord } from "./record";
 import type {
   StreamChunkMode,
@@ -28,6 +37,12 @@ import {
 } from "./strategies/stream-types";
 import type { StrategyName } from "./strategies/types";
 import { STREAM_FIXTURE_DEFAULTS } from "./stream-fixtures";
+
+type AnyPageRecord =
+  | PageRunRecord
+  | BulkPageRunRecord
+  | StreamPageRunRecord
+  | BulkSweepPageRunRecord;
 
 declare global {
   interface Window {
@@ -109,6 +124,26 @@ export type StreamRunOpts = {
   sampleCostMsByKey?: Record<string, number>;
 };
 
+/** Bulk-sweep harness opts (AXV-813). Exposed on the same window.__bench API. */
+export type BulkSweepRunOpts = {
+  /** Paragraph counts N. Default [1000, 5000] in the session. */
+  paragraphCounts?: number[];
+  strategies?: BulkSweepStrategyName[];
+  cacheState?: BulkCacheState;
+  /** Outer timed trials per cell. Also accepted as `iterations` from the CLI. */
+  trials?: number;
+  /** Alias for trials (Mac runner / query string). */
+  iterations?: number;
+  warmup?: number;
+  cooldownMs?: number;
+  font?: string;
+  label?: string;
+  seed?: number;
+  vocabularySize?: number;
+  identical?: boolean;
+  kMax?: number;
+};
+
 export type BenchStatus = "idle" | "running" | "done" | "error";
 
 export type BenchProgress = { done: number; total: number; current: string | null };
@@ -126,7 +161,7 @@ export type BenchApi = {
   experiment: string;
   readonly status: BenchStatus;
   readonly progress: BenchProgress;
-  readonly result: PageRunRecord | BulkPageRunRecord | StreamPageRunRecord | null;
+  readonly result: AnyPageRecord | null;
   /** Starts a run through the same code path as the UI button. Throws if a run is in progress. */
   run(opts?: RunOpts): Promise<PageRunRecord>;
   /**
@@ -138,6 +173,10 @@ export type BenchApi = {
    * Stream harness run (Exp 04 / AXV-799). Throws if this page did not install a stream adapter.
    */
   runStream(opts?: StreamRunOpts): Promise<StreamPageRunRecord>;
+  /**
+   * Bulk-sweep harness run (AXV-813). Throws if this page did not install a sweep adapter.
+   */
+  runBulkSweep(opts?: BulkSweepRunOpts): Promise<BulkSweepPageRunRecord>;
   /**
    * Bulk canary only (Mac runner). Batches measureAll walls so p50 stays >0 on
    * coarse timers. Timed bulk cells stay batchSize 1. Throws if unavailable.
@@ -154,7 +193,7 @@ export type BenchApi = {
    */
   estimateBulkBudgets(opts?: BulkRunOpts): Promise<CellBudgetAssessment[]>;
   /** Resolves with the next finished record (or the last one if already done). Rejects on a failed run. */
-  whenDone(): Promise<PageRunRecord | BulkPageRunRecord | StreamPageRunRecord>;
+  whenDone(): Promise<AnyPageRecord>;
   /**
    * After the font gate, measure a sample via the real DOM and canvas bench paths.
    * Used by e2e parity checks. Throws `font-unresolved` when the face did not resolve.
@@ -198,6 +237,10 @@ export type BenchAdapter = {
     opts: StreamRunOpts,
     signals: { onProgress: (progress: BenchProgress) => void },
   ) => Promise<StreamPageRunRecord>;
+  runBulkSweep?: (
+    opts: BulkSweepRunOpts,
+    signals: { onProgress: (progress: BenchProgress) => void },
+  ) => Promise<BulkSweepPageRunRecord>;
   runBulkCanary?: (opts?: BulkCanaryOpts) => Promise<BulkCanaryResult>;
   estimateBulkBudgets?: (opts?: BulkRunOpts) => Promise<CellBudgetAssessment[]>;
   probeBulkHeights?: (opts?: {
@@ -222,16 +265,14 @@ export function installBenchApi(
 ): BenchApi {
   let status: BenchStatus = "idle";
   let progress: BenchProgress = { done: 0, total: 0, current: null };
-  let result: PageRunRecord | BulkPageRunRecord | StreamPageRunRecord | null = null;
+  let result: AnyPageRecord | null = null;
   let lastError: unknown = null;
   let waiters: Array<{
-    resolve: (r: PageRunRecord | BulkPageRunRecord | StreamPageRunRecord) => void;
+    resolve: (r: AnyPageRecord) => void;
     reject: (e: unknown) => void;
   }> = [];
 
-  async function runExclusive<
-    T extends PageRunRecord | BulkPageRunRecord | StreamPageRunRecord,
-  >(work: () => Promise<T>): Promise<T> {
+  async function runExclusive<T extends AnyPageRecord>(work: () => Promise<T>): Promise<T> {
     if (status === "running") throw new Error("bench: a run is already in progress");
     status = "running";
     progress = { done: 0, total: 0, current: null };
@@ -277,6 +318,13 @@ export function installBenchApi(
       const runStream = adapter.runStream;
       return runExclusive(() => runStream(opts, { onProgress: (p) => { progress = p; } }));
     },
+    async runBulkSweep(opts = {}) {
+      if (!adapter.runBulkSweep) {
+        throw new Error("bench: runBulkSweep is not available on this page");
+      }
+      const runBulkSweep = adapter.runBulkSweep;
+      return runExclusive(() => runBulkSweep(opts, { onProgress: (p) => { progress = p; } }));
+    },
     runBulkCanary(opts = {}) {
       if (!adapter.runBulkCanary) {
         throw new Error("bench: runBulkCanary is not available on this page");
@@ -287,11 +335,9 @@ export function installBenchApi(
     whenDone() {
       if (status === "done" && result) return Promise.resolve(result);
       if (status === "error") return Promise.reject(lastError);
-      return new Promise<PageRunRecord | BulkPageRunRecord | StreamPageRunRecord>(
-        (resolve, reject) => {
-          waiters.push({ resolve, reject });
-        },
-      );
+      return new Promise<AnyPageRecord>((resolve, reject) => {
+        waiters.push({ resolve, reject });
+      });
     },
     estimateBudgets(opts = {}) {
       return adapter.estimateBudgets(opts);
@@ -498,5 +544,69 @@ export function streamRunOptsToConfig(opts: StreamRunOpts): StreamSessionConfig 
     seed: opts.seed,
     allowTruncation: opts.allowTruncation,
     sampleCostMsByKey: opts.sampleCostMsByKey,
+  };
+}
+
+/**
+ * Parses bulk-sweep auto params: `?auto=1&mode=bulk-sweep&n=1000,5000
+ * &strategies=canvas,pretext&cache=cold&trials=25&seed=20261213&label=x`.
+ * Returns null unless `auto=1` and `mode=bulk-sweep`.
+ */
+export function parseBulkSweepAutoParams(search: string): BulkSweepRunOpts | null {
+  const params = new URLSearchParams(search);
+  if (params.get("auto") !== "1") return null;
+  if (params.get("mode") !== "bulk-sweep") return null;
+
+  const opts: BulkSweepRunOpts = {};
+
+  const paragraphCounts = (params.get("n") ?? params.get("paragraphCounts") ?? "")
+    .split(",")
+    .map((token) => positiveInt(token.trim()))
+    .filter((n): n is number => n !== undefined);
+  if (paragraphCounts.length > 0) opts.paragraphCounts = paragraphCounts;
+
+  const strategies = (params.get("strategies") ?? "")
+    .split(",")
+    .map((token) => token.trim())
+    .filter((token): token is BulkSweepStrategyName =>
+      (BULK_SWEEP_STRATEGY_NAMES as readonly string[]).includes(token),
+    );
+  if (strategies.length > 0) opts.strategies = [...new Set(strategies)];
+
+  for (const name of ["warmup", "cooldownMs", "seed", "vocabularySize", "kMax", "trials", "iterations"] as const) {
+    const value = positiveInt(params.get(name));
+    if (value !== undefined) opts[name] = value;
+  }
+
+  const identicalRaw = params.get("identical");
+  if (identicalRaw === "1" || identicalRaw === "true") opts.identical = true;
+  else if (identicalRaw === "0" || identicalRaw === "false") opts.identical = false;
+
+  const cacheRaw = params.get("cacheState") ?? params.get("cache");
+  if (cacheRaw && (BULK_CACHE_STATES as readonly string[]).includes(cacheRaw)) {
+    opts.cacheState = cacheRaw as BulkCacheState;
+  }
+
+  const label = params.get("label");
+  if (label) opts.label = label.slice(0, 120);
+
+  return opts;
+}
+
+/** Map BulkSweepRunOpts onto BulkSweepSessionConfig (label stays on the harness). */
+export function bulkSweepRunOptsToConfig(opts: BulkSweepRunOpts): BulkSweepSessionConfig {
+  const trials = opts.trials ?? opts.iterations;
+  return {
+    paragraphCounts: opts.paragraphCounts,
+    strategies: opts.strategies,
+    cacheState: opts.cacheState,
+    ...(trials !== undefined ? { trials } : {}),
+    warmup: opts.warmup,
+    cooldownMs: opts.cooldownMs,
+    font: opts.font,
+    seed: opts.seed ?? BULK_SWEEP_DEFAULT_SEED,
+    vocabularySize: opts.vocabularySize,
+    identical: opts.identical,
+    kMax: opts.kMax,
   };
 }

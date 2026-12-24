@@ -286,6 +286,106 @@ export const PageRunRecordSchema = z
         }
       }
     }
+
+    // Exp 02 bulk-sweep (AXV-813): cumulative prepare+layout checkpoints.
+    if (mode === "bulk-sweep") {
+      const cfg = page.config as {
+        kMax?: unknown;
+        checkpoints?: unknown;
+        trials?: unknown;
+        cacheState?: unknown;
+      };
+      if (typeof cfg.kMax !== "number" || !Number.isInteger(cfg.kMax) || cfg.kMax < 1) {
+        ctx.addIssue({
+          code: "custom",
+          message: "bulk-sweep config requires positive integer kMax",
+        });
+      }
+      if (!Array.isArray(cfg.checkpoints) || cfg.checkpoints.length < 1) {
+        ctx.addIssue({
+          code: "custom",
+          message: "bulk-sweep config requires checkpoints array",
+        });
+      } else if (!cfg.checkpoints.includes(0)) {
+        ctx.addIssue({
+          code: "custom",
+          message: "bulk-sweep checkpoints must include 0",
+        });
+      }
+      if (typeof cfg.trials !== "number" || !Number.isInteger(cfg.trials) || cfg.trials < 1) {
+        ctx.addIssue({
+          code: "custom",
+          message: "bulk-sweep config requires positive integer trials",
+        });
+      }
+
+      for (const cell of page.cells) {
+        const sweepCell = cell as {
+          key: string;
+          checkpoints?: unknown;
+          widths?: unknown;
+          prepareSamples?: unknown;
+          trials?: unknown;
+          nSamples: number;
+        };
+        const label = `bulk-sweep cell ${sweepCell.key}`;
+        if (!Array.isArray(sweepCell.checkpoints)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `${label} requires checkpoints`,
+          });
+          continue;
+        }
+        if (!Array.isArray(sweepCell.widths)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `${label} requires widths`,
+          });
+        } else if (
+          typeof cfg.kMax === "number" &&
+          sweepCell.widths.length !== cfg.kMax
+        ) {
+          ctx.addIssue({
+            code: "custom",
+            message: `${label}: widths.length must equal kMax`,
+          });
+        }
+        if (!Array.isArray(sweepCell.prepareSamples)) {
+          ctx.addIssue({
+            code: "custom",
+            message: `${label} requires prepareSamples`,
+          });
+        }
+        for (const cp of sweepCell.checkpoints as Array<{
+          k?: unknown;
+          samples?: unknown;
+          nSamples?: unknown;
+          summary?: unknown;
+        }>) {
+          if (typeof cp.k !== "number" || !Number.isInteger(cp.k) || cp.k < 0) {
+            ctx.addIssue({
+              code: "custom",
+              message: `${label}: checkpoint k must be a non-negative integer`,
+            });
+            break;
+          }
+          if (!Array.isArray(cp.samples) || typeof cp.nSamples !== "number") {
+            ctx.addIssue({
+              code: "custom",
+              message: `${label}: checkpoint K=${String(cp.k)} requires samples and nSamples`,
+            });
+            break;
+          }
+          if (cp.samples.length !== cp.nSamples) {
+            ctx.addIssue({
+              code: "custom",
+              message: `${label}: checkpoint K=${cp.k} nSamples must equal samples.length`,
+            });
+            break;
+          }
+        }
+      }
+    }
   });
 
 export const RUN_KINDS = ["smoke", "benchmark", "calibration", "exploratory"] as const;
